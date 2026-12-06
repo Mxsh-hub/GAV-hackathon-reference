@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-serif: "Fraunces", Georgia, serif;
+    --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #0B1120;
+    color: #F8FAFC;
+    overflow-x: hidden;
+  }
+
+  h1, h2, .font-display {
+    font-family: var(--font-serif);
+    text-wrap: balance;
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle handloom geometric weave divider pattern */
+.handloom-border-pattern {
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(245, 158, 11, 0.35) 0px,
+    rgba(245, 158, 11, 0.35) 6px,
+    transparent 6px,
+    transparent 10px,
+    rgba(224, 90, 71, 0.35) 10px,
+    rgba(224, 90, 71, 0.35) 16px,
+    transparent 16px,
+    transparent 20px
+  );
+  height: 2px;
+}
+
+/* Custom sleek scrollbars for multi-pane studio */
+.sutra-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.sutra-scroll::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.4);
+}
+.sutra-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 3px;
+}
+.sutra-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* Range slider styling */
+input[type="range"].sutra-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  outline: none;
+}
+input[type="range"].sutra-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #F59E0B;
+  border: 2px solid #0B1120;
+  cursor: pointer;
+  transition: transform 150ms ease;
+}
+input[type="range"].sutra-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
