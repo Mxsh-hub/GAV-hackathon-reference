@@ -1,0 +1,23 @@
+Command exited with code 0.
+
+Command output:
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+d--h--        10-12-2026     14:18                .git                                                                 
+d-----        10-12-2026     13:53                public                                                               
+d-----        10-12-2026     13:53                src                                                                  
+-a----        10-12-2026     13:53          37770 bun.lock                                                             
+-a----        10-12-2026     13:53          26114 context.md                                                           
+-a----        10-12-2026     13:53           2221 index.css                                                            
+-a----        10-12-2026     13:53           1472 index.html                                                           
+-a----        10-12-2026     13:53            405 metadata.json                                                        
+-a----        10-12-2026     13:53            945 package.json                                                         
+-a----        10-12-2026     13:53            547 tsconfig.json                                                        
+-a----        10-12-2026     13:53            306 vite.config.ts                                                       
+
+

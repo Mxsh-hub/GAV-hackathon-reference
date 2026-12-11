@@ -1,0 +1,121 @@
+Command exited with code 0.
+
+Command output:
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+d-----        10-12-2026     13:53                assets                                                               
+d-----        10-12-2026     13:53                components                                                           
+d-----        10-12-2026     13:53                context                                                              
+d-----        10-12-2026     13:53                data                                                                 
+d-----        10-12-2026     13:53                types                                                                
+d-----        10-12-2026     13:53                utils                                                                
+-a----        10-12-2026     13:53           3713 App.tsx                                                              
+-a----        10-12-2026     13:53            247 main.tsx                                                             
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src\assets
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+d-----        10-12-2026     13:53                images                                                               
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src\assets\images
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+-a----        10-12-2026     13:53         980751 craft_channapatna_toys_1794607646527.jpg                             
+-a----        10-12-2026     13:53        1001471 craft_moradabad_brass_1794607646840.jpg                              
+-a----        10-12-2026     13:53        1067460 craft_pochampally_ikat_1794607645937.jpg                             
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src\components
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+d-----        10-12-2026     13:53                agents                                                               
+-a----        10-12-2026     13:53           4782 AgentBrainPane.tsx                                                   
+-a----        10-12-2026     13:53          10921 ArchitectureExplorer.tsx                                             
+-a----        10-12-2026     13:53          33888 ArtisanPhonePane.tsx                                                 
+-a----        10-12-2026     13:53          17029 BuyerPortalPane.tsx                                                  
+-a----        10-12-2026     13:53            968 CraftImageFrame.tsx                                                  
+-a----        10-12-2026     13:53           4443 FieldResearchView.tsx                                                
+-a----        10-12-2026     13:53           5451 TopNav.tsx                                                           
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src\components\agents
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+-a----        10-12-2026     13:53          11752 Agent1Vision.tsx                                                     
+-a----        10-12-2026     13:53          11192 Agent2Pricing.tsx                                                    
+-a----        10-12-2026     13:53           7785 Agent3Negotiator.tsx                                                 
+-a----        10-12-2026     13:53           8335 Agent4Swarm.tsx                                                      
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src\context
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+-a----        10-12-2026     13:53          26990 SutraSimulationContext.tsx                                           
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src\data
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+-a----        10-12-2026     13:53          22333 crafts.ts                                                            
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src\types
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+-a----        10-12-2026     13:53           4030 sutra.ts                                                             
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\src\utils
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+-a----        10-12-2026     13:53           1990 audioPlayer.ts                                                       
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\public
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+d-----        10-12-2026     13:53                assets                                                               
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\public\assets
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+d-----        10-12-2026     13:53                aistudio                                                             
+
+
+    Directory: C:\Users\User\Documents\GitHub\GAV-hackathon-reference\public\assets\aistudio
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+-a----        10-12-2026     13:53          42167 image_668ecc40.png                                                   
+-a----        10-12-2026     13:53         105344 image_6eb06a04.png                                                   
+
+
