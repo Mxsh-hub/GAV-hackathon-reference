@@ -1,0 +1,161 @@
+import { OpenEndpointSpec } from '../types/sutra';
+
+export const API_ENV_BASE_URLS = {
+  backend: (import.meta.env?.VITE_BACKEND_API_URL as string | undefined)?.trim() || '',
+  database: (import.meta.env?.VITE_DATABASE_API_URL as string | undefined)?.trim() || '',
+  aiml: (import.meta.env?.VITE_AIML_API_URL as string | undefined)?.trim() || '',
+  whatsappWebhook: (import.meta.env?.VITE_WHATSAPP_WEBHOOK_URL as string | undefined)?.trim() || '',
+} as const;
+
+export const OPEN_ENDPOINTS: OpenEndpointSpec[] = [
+  // Backend Team Endpoints
+  {
+    id: 'wa-member-webhook',
+    team: 'Backend',
+    method: 'POST',
+    path: '/api/v1/whatsapp/member/inbound',
+    envVar: 'VITE_BACKEND_API_URL',
+    purpose: 'Ingest SHG Member WhatsApp craft photo, dialect audio note, and batch readiness messages.',
+    samplePayload: {
+      craftId: 'pochampally-ikat',
+      senderPhone: '+919848011212',
+      messageType: 'media_capture',
+      text: 'Batch of 12 silk dupattas ready with ₹100 reference note',
+    },
+  },
+  {
+    id: 'wa-leader-decision',
+    team: 'Backend',
+    method: 'POST',
+    path: '/api/v1/whatsapp/leader/decision',
+    envVar: 'VITE_BACKEND_API_URL',
+    purpose: 'Submit SHG Leader approval or counter-offer to lock or renegotiate bulk orders and trigger UPI Escrow.',
+    samplePayload: {
+      orderId: 'ORD-2026-004',
+      decision: 'APPROVE',
+      unitPrice: 3450,
+      quantity: 30,
+    },
+  },
+  {
+    id: 'wa-dealer-message',
+    team: 'Backend',
+    method: 'POST',
+    path: '/api/v1/whatsapp/dealer/negotiate',
+    envVar: 'VITE_BACKEND_API_URL',
+    purpose: 'Route B2B Dealer WhatsApp inquiries and bulk purchase offers to the negotiation orchestrator.',
+    samplePayload: {
+      craftId: 'pochampally-ikat',
+      dealerPhone: '+919820477100',
+      offerText: 'Need 20 dupattas in 14 days at wholesale rate',
+    },
+  },
+  {
+    id: 'ondc-order-intake',
+    team: 'Backend',
+    method: 'POST',
+    path: '/api/v1/ondc/orders/intake',
+    envVar: 'VITE_BACKEND_API_URL',
+    purpose: 'Ingest incoming ONDC / eSaras retail or bulk orders into SakhiFlow (Engine 2 Allocation or Cluster Swarm + Auto-Stock Capacity Sync).',
+    samplePayload: {
+      itemId: 'SHG-BAG-001',
+      quantity: 500,
+      lockedUnitPrice: 79,
+      triggerClusterSwarm: true,
+    },
+  },
+  {
+    id: 'ondc-auto-catalog',
+    team: 'AI / ML',
+    method: 'POST',
+    path: '/api/v1/ondc/catalog/generate',
+    envVar: 'VITE_AIML_API_URL',
+    purpose: 'Generate Beckn-ready ONDC listing from Engine 3 Golden Sample photo, ₹10 note dimensions, and Engine 1 FairPrice floor.',
+    samplePayload: {
+      itemId: 'SHG-BAG-001',
+      fairPriceFloorInr: 79,
+      scaleReference: 'INR_10_NOTE',
+    },
+  },
+
+  // Database Team Endpoints
+  {
+    id: 'db-catalog-read',
+    team: 'Database',
+    method: 'GET',
+    path: '/api/v1/db/crafts',
+    envVar: 'VITE_DATABASE_API_URL',
+    purpose: 'Fetch GI-verified craft listings, SHG member registries, and pricing benchmarks.',
+  },
+  {
+    id: 'db-shg-ledger',
+    team: 'Database',
+    method: 'GET',
+    path: '/api/v1/db/shg/:clusterId/ledger',
+    envVar: 'VITE_DATABASE_API_URL',
+    purpose: 'Retrieve household payout splits, Maker QR IDs, and cluster weekly loom capacities.',
+  },
+  {
+    id: 'db-order-persist',
+    team: 'Database',
+    method: 'PATCH',
+    path: '/api/v1/db/orders/:orderId/escrow',
+    envVar: 'VITE_DATABASE_API_URL',
+    purpose: 'Persist signed Handmade Variance clauses, UPI Escrow release receipts, and IndiaPost pickup lot IDs.',
+    samplePayload: {
+      escrowStatus: 'ADVANCE_RELEASED',
+      advanceAmountInr: 36225,
+      makerQrCount: 5,
+    },
+  },
+
+  // AI / ML Team Endpoints
+  {
+    id: 'aiml-vision-calibrate',
+    team: 'AI / ML',
+    method: 'POST',
+    path: '/api/v1/aiml/vision/calibrate',
+    envVar: 'VITE_AIML_API_URL',
+    purpose: 'Run OpenCV ₹100 note scale/white-balance calibration, SAM-2 pixel-locked segmentation, and Bhashini ASR-to-GI extraction.',
+    samplePayload: {
+      craftId: 'pochampally-ikat',
+      mode: 'opencv',
+      preserveOriginalCraftPixels: true,
+    },
+  },
+  {
+    id: 'aiml-price-oracle',
+    team: 'AI / ML',
+    method: 'POST',
+    path: '/api/v1/aiml/pricing/oracle',
+    envVar: 'VITE_AIML_API_URL',
+    purpose: 'Compute Walk-Away Floor, Fair Wholesale, and Boutique Retail from bottom-up labor inputs + live market comps.',
+    samplePayload: {
+      craftId: 'pochampally-ikat',
+      rawMaterialCost: 1150,
+      masterDays: 3,
+      dailyFairWage: 367,
+      includeHiddenHouseholdLabor: true,
+    },
+  },
+  {
+    id: 'aiml-negotiator-eval',
+    team: 'AI / ML',
+    method: 'POST',
+    path: '/api/v1/aiml/negotiator/evaluate',
+    envVar: 'VITE_AIML_API_URL',
+    purpose: 'Evaluate dealer offer against hard floor guardrails, mandatory advance escrow, and Agent 4 cluster swarm splitting.',
+    samplePayload: {
+      craftId: 'pochampally-ikat',
+      offerText: 'Offer ₹1,600 for 30 units in 10 days, no advance',
+      lockedFloor: 2900,
+    },
+  },
+];
+
+export function buildEndpointUrl(baseUrl: string, path: string): string | null {
+  const cleanBase = baseUrl.trim().replace(/\/+$/, '');
+  if (!cleanBase) return null;
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${cleanBase}${cleanPath}`;
+}

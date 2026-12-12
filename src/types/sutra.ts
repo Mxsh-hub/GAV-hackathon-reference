@@ -1,29 +1,38 @@
 export type CraftId = 'pochampally-ikat' | 'moradabad-brass' | 'channapatna-toys';
 
-export type ViewMode = 'studio' | 'architecture' | 'research';
+export type PageRoute = 'home' | 'sandboxes' | 'orchestration' | 'storefront';
 
-export type PhonePersona = 'master' | 'handler';
+export type SandboxRole = 'member' | 'leader' | 'dealer';
 
-export type PhoneChannel = 'whatsapp' | 'ivr';
+export type AgentStage = 'vision' | 'pricing' | 'negotiator' | 'swarm';
 
-export type AgentTab = 'vision' | 'pricing' | 'negotiator' | 'swarm';
-
-export type VisionStep = 'raw' | 'opencv' | 'sam2';
+export type VisionMode = 'raw' | 'opencv' | 'sam2';
 
 export type NegotiationState =
   | 'IDLE'
-  | 'COUNTERING_LOWBALL'
-  | 'CLUSTER_SWARM_CALCULATING'
-  | 'AWAITING_ARTISAN_APPROVAL'
+  | 'LOWBALL_BLOCKED'
+  | 'SWARM_QUOTED'
+  | 'AWAITING_LEADER_APPROVAL'
   | 'CONTRACT_LOCKED';
 
-export interface HouseholdMember {
+export type EndpointTeam = 'Backend' | 'Database' | 'AI / ML';
+
+export interface OpenEndpointSpec {
+  id: string;
+  team: EndpointTeam;
+  method: 'GET' | 'POST' | 'PATCH';
+  path: string;
+  envVar: string;
+  purpose: string;
+  samplePayload?: Record<string, unknown>;
+}
+
+export interface PersonaProfile {
   name: string;
-  age: number;
-  role: string;
-  device: string;
-  language?: string;
-  relation?: string;
+  roleLabel: string;
+  phone: string;
+  location: string;
+  language: string;
 }
 
 export interface MarketComp {
@@ -37,7 +46,6 @@ export interface ClusterPeer {
   name: string;
   distance: string;
   weeklyCapacity: number;
-  status: string;
 }
 
 export interface ProvenanceTerm {
@@ -51,13 +59,18 @@ export interface CraftProfile {
   id: CraftId;
   craftName: string;
   shortName: string;
-  category: string;
+  category: 'Handloom' | 'Metal Craft' | 'Wood & Lac';
+  giCode: string;
   giTag: string;
+  originCity: string;
   clusterLocation: string;
-  imageUrl: string;
+  workshopImageUrl: string;
   makerProceedsShare: number;
   unitLabel: string;
+  moq: number;
   defaultOrderQty: number;
+  leadTimeDays: number;
+  conciseSummary: string;
   noteBox: {
     left: number;
     top: number;
@@ -66,67 +79,42 @@ export interface CraftProfile {
     rotateDeg: number;
   };
   sam2Polygon: string;
-  household: {
-    masterArtisan: HouseholdMember;
-    digitalHandler: HouseholdMember;
+  personas: {
+    member: PersonaProfile;
+    leader: PersonaProfile;
+    dealer: PersonaProfile;
   };
-  voiceTranscript: {
-    originalDialect: string;
-    romanized: string;
+  voiceNote: {
+    dialectScript: string;
     englishTranslation: string;
     speechLang: string;
+    durationLabel: string;
   };
-  regionalLabels: {
-    languageName: string;
-    priceCardHeader: string;
-    floorLabel: string;
-    wholesaleLabel: string;
-    retailLabel: string;
-    traderLabel: string;
-    approvalTitle: string;
-    approveBtn: string;
-    changeBtn: string;
-  };
-  visionCalibration: {
-    referenceObject: string;
+  vision: {
     scaleFactor: string;
     whiteBalanceShift: string;
-    measuredDimensions: string;
-    weaveCountDetected: string;
-    pixelFidelityScore: string;
+    dimensions: string;
+    craftMetric: string;
     provenanceTerms: ProvenanceTerm[];
   };
-  pricingOracle: {
+  pricing: {
     localTraderOffer: number;
-    costBreakdown: {
-      rawMaterial: number;
-      rawMaterialLabel: string;
-      hiddenHouseholdLabor: number;
-      hiddenHouseholdLabel: string;
-      masterLoomLabor: number;
-      masterLoomLabel: string;
-      defaultMasterDays: number;
-      defaultDailyWage: number;
-    };
+    rawMaterial: number;
+    rawMaterialLabel: string;
+    hiddenHouseholdLabor: number;
+    hiddenHouseholdLabel: string;
+    defaultMasterDays: number;
+    defaultDailyWage: number;
     walkAwayFloor: number;
     recommendedWholesale: number;
     recommendedRetail: number;
     marketComps: MarketComp[];
   };
-  capacityAndSwarm: {
-    singleLoomWeeklyCapacity: number;
+  swarm: {
+    singleMemberWeeklyCapacity: number;
     advanceRequiredPercent: number;
-    clusterPeers: ClusterPeer[];
+    peers: ClusterPeer[];
   };
-}
-
-export interface ChatMessage {
-  id: string;
-  sender: 'buyer' | 'agent' | 'system';
-  text: string;
-  timestamp: string;
-  tag?: string;
-  canSendToArtisan?: boolean;
 }
 
 export interface ClusterAllocation {
@@ -134,11 +122,12 @@ export interface ClusterAllocation {
   distance: string;
   units: number;
   makerQrId: string;
-  payoutShare: number;
+  sharePercent: number;
+  payoutInr: number;
   isPrimary: boolean;
 }
 
-export interface ProposedTerms {
+export interface OrderProposal {
   unitPrice: number;
   quantity: number;
   deadlineDays: number;
@@ -146,29 +135,26 @@ export interface ProposedTerms {
   advanceAmount: number;
   totalValue: number;
   clusterSplit: ClusterAllocation[];
-  buyerNote: string;
-  handmadeVarianceAccepted: boolean;
+  varianceAccepted: boolean;
+  dealerNote: string;
 }
 
-export interface TelemetryEvent {
+export interface WhatsAppMessage {
   id: string;
+  direction: 'outgoing' | 'incoming' | 'system';
+  senderLabel: string;
   timestamp: string;
-  agent: 'Vision' | 'Oracle' | 'Negotiator' | 'Swarm' | 'Artisan HITL' | 'UPI Escrow';
-  message: string;
-  status: 'verified' | 'guardrail' | 'action' | 'alert';
-}
-
-export interface FieldResearchItem {
-  id: string;
-  number: string;
-  question: string;
-  fieldFinding: string;
-  designSolution: string;
-  metricProof: string;
-  targetPaneAction: {
-    label: string;
-    persona?: PhonePersona;
-    channel?: PhoneChannel;
-    agentTab?: AgentTab;
-  };
+  text: string;
+  kind?:
+    | 'text'
+    | 'media-capture'
+    | 'voice-note'
+    | 'price-card'
+    | 'approval-request'
+    | 'escrow-dispatch'
+    | 'dealer-quote';
+  imageUrl?: string;
+  caption?: string;
+  actionTag?: string;
+  canDispatchToLeader?: boolean;
 }
