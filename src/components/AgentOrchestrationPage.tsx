@@ -14,6 +14,8 @@ import { useSutra } from '../context/SutraContext';
 import { AgentStage, NegotiationState, VisionMode } from '../types/sutra';
 import {
   ClusterLedgerSnapshot,
+  BanknoteDenomination,
+  BanknoteReferenceBox,
   PricingOracleResponse,
   sutraApi,
   VisionNormalizationResult,
@@ -70,12 +72,25 @@ export const AgentOrchestrationPage: React.FC = () => {
     backendMode,
     isNegotiating,
     setPage,
+    ondcLastOrder,
   } = useSutra();
   const [uploadedImage, setUploadedImage] = useState<File | null>(null);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [normalization, setNormalization] = useState<VisionNormalizationResult | null>(null);
   const [normalizing, setNormalizing] = useState(false);
   const [normalizationError, setNormalizationError] = useState<string | null>(null);
+  const [referenceDenomination, setReferenceDenomination] = useState<BanknoteDenomination | 'auto'>('auto');
+  const [referenceBox, setReferenceBox] = useState<BanknoteReferenceBox | null>(null);
+  const [referencePreviewBox, setReferencePreviewBox] = useState<BanknoteReferenceBox | null>(null);
+  const [markingReference, setMarkingReference] = useState(false);
+  const visionViewportRef = useRef<HTMLDivElement | null>(null);
+  const rawImageRef = useRef<HTMLImageElement | null>(null);
+  const referenceDragStart = useRef<{
+    imageX: number;
+    imageY: number;
+    previewX: number;
+    previewY: number;
+  } | null>(null);
   const [pricingResult, setPricingResult] = useState<PricingOracleResponse | null>(null);
   const [pricingStatus, setPricingStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [pricingError, setPricingError] = useState<string | null>(null);
@@ -148,7 +163,7 @@ export const AgentOrchestrationPage: React.FC = () => {
     setClusterStatus('loading');
     setClusterError(null);
     void sutraApi
-      .getClusterLedger(`agent-${activeCraft.id}`, controller.signal)
+      .getClusterLedger(ondcLastOrder?.orderId ?? `agent-${activeCraft.id}`, controller.signal)
       .then((snapshot) => {
         setClusterSnapshot(snapshot);
         setClusterStatus('loaded');
@@ -159,9 +174,21 @@ export const AgentOrchestrationPage: React.FC = () => {
         setClusterError(error instanceof Error ? error.message : 'Unable to load persisted cluster data.');
       });
     return () => controller.abort();
-  }, [activeAgentStage, activeCraft.id, leaderDecision, negotiationState, proposal.quantity]);
+  }, [
+    activeAgentStage,
+    activeCraft.id,
+    leaderDecision,
+    negotiationState,
+    proposal.quantity,
+    ondcLastOrder?.orderId,
+  ]);
 
-  const normalizeImage = async (file: File, mode: VisionMode) => {
+  const normalizeImage = async (
+    file: File,
+    mode: VisionMode,
+    referenceBox?: BanknoteReferenceBox,
+    denomination?: BanknoteDenomination
+  ) => {
     requestController.current?.abort();
     const controller = new AbortController();
     requestController.current = controller;
@@ -175,9 +202,16 @@ export const AgentOrchestrationPage: React.FC = () => {
         file,
         mode,
         activeCraft.id,
-        controller.signal
+        controller.signal,
+        { referenceBox, referenceDenomination: denomination }
       );
-      if (currentRequestId === requestId.current) setNormalization(result);
+      if (currentRequestId === requestId.current) {
+        setNormalization(result);
+        if (result.reference_box) {
+          setReferenceBox(result.reference_box);
+          setReferencePreviewBox(referenceBoxToPreview(result.reference_box));
+        }
+      }
     } catch (error) {
       if (
         currentRequestId === requestId.current &&
@@ -192,15 +226,19 @@ export const AgentOrchestrationPage: React.FC = () => {
     }
   };
 
-  const normalizeCurrentImage = async (mode: VisionMode) => {
+  const normalizeCurrentImage = async (
+    mode: VisionMode,
+    selectedDenomination: BanknoteDenomination | 'auto' = referenceDenomination
+  ) => {
     const currentModeRequest = ++modeRequestId.current;
     requestController.current?.abort();
     requestId.current += 1;
     setNormalizing(true);
     setNormalization(null);
     setNormalizationError(null);
+    const forcedDenomination = selectedDenomination === 'auto' ? undefined : selectedDenomination;
     if (uploadedImage) {
-      await normalizeImage(uploadedImage, mode);
+      await normalizeImage(uploadedImage, mode, referenceBox ?? undefined, forcedDenomination);
       return;
     }
 
@@ -217,7 +255,12 @@ export const AgentOrchestrationPage: React.FC = () => {
         sampleFiles.current.set(activeCraft.id, sampleFile);
       }
       if (currentModeRequest === modeRequestId.current) {
-        await normalizeImage(sampleFile, mode);
+        await normalizeImage(
+          sampleFile,
+          mode,
+          activeCraft.noteBox,
+          forcedDenomination ?? '100'
+        );
       }
     } catch (error) {
       if (currentModeRequest === modeRequestId.current) {
@@ -246,8 +289,97 @@ export const AgentOrchestrationPage: React.FC = () => {
     requestController.current?.abort();
     setUploadedImage(file);
     setUploadedImageUrl(URL.createObjectURL(file));
+    setReferenceBox(null);
+    setReferencePreviewBox(null);
+    setMarkingReference(false);
     setNormalization(null);
-    void normalizeImage(file, visionMode);
+    void normalizeImage(
+      file,
+      visionMode,
+      undefined,
+      referenceDenomination === 'auto' ? undefined : referenceDenomination
+    );
+  };
+
+  const getReferencePoint = (event: React.PointerEvent<HTMLDivElement>) => {
+    const image = rawImageRef.current;
+    const viewport = visionViewportRef.current;
+    if (!image?.naturalWidth || !image.naturalHeight || !viewport) return null;
+    const bounds = viewport.getBoundingClientRect();
+    const scale = Math.min(bounds.width / image.naturalWidth, bounds.height / image.naturalHeight);
+    const renderedWidth = image.naturalWidth * scale;
+    const renderedHeight = image.naturalHeight * scale;
+    const imageLeft = bounds.left + (bounds.width - renderedWidth) / 2;
+    const imageTop = bounds.top + (bounds.height - renderedHeight) / 2;
+    const imageX = (event.clientX - imageLeft) / renderedWidth;
+    const imageY = (event.clientY - imageTop) / renderedHeight;
+    if (imageX < 0 || imageX > 1 || imageY < 0 || imageY > 1) return null;
+    return {
+      imageX,
+      imageY,
+      previewX: (event.clientX - bounds.left) / bounds.width,
+      previewY: (event.clientY - bounds.top) / bounds.height,
+    };
+  };
+
+  const referenceBoxToPreview = (box: BanknoteReferenceBox): BanknoteReferenceBox => {
+    const image = rawImageRef.current;
+    const viewport = visionViewportRef.current;
+    if (!image?.naturalWidth || !image.naturalHeight || !viewport) return box;
+    const bounds = viewport.getBoundingClientRect();
+    const scale = Math.min(bounds.width / image.naturalWidth, bounds.height / image.naturalHeight);
+    const renderedWidth = image.naturalWidth * scale;
+    const renderedHeight = image.naturalHeight * scale;
+    const offsetX = (bounds.width - renderedWidth) / 2;
+    const offsetY = (bounds.height - renderedHeight) / 2;
+    return {
+      left: (offsetX + renderedWidth * box.left / 100) * 100 / bounds.width,
+      top: (offsetY + renderedHeight * box.top / 100) * 100 / bounds.height,
+      width: renderedWidth * box.width / bounds.width,
+      height: renderedHeight * box.height / bounds.height,
+    };
+  };
+
+  const updateReferencePreview = (
+    start: NonNullable<typeof referenceDragStart.current>,
+    point: NonNullable<ReturnType<typeof getReferencePoint>>
+  ) => {
+    const left = Math.min(start.previewX, point.previewX);
+    const top = Math.min(start.previewY, point.previewY);
+    setReferencePreviewBox({
+      left: left * 100,
+      top: top * 100,
+      width: Math.abs(start.previewX - point.previewX) * 100,
+      height: Math.abs(start.previewY - point.previewY) * 100,
+    });
+  };
+
+  const finishReferenceSelection = (event: React.PointerEvent<HTMLDivElement>) => {
+    const start = referenceDragStart.current;
+    const point = getReferencePoint(event);
+    referenceDragStart.current = null;
+    if (!start || !point) return;
+    const left = Math.min(start.imageX, point.imageX) * 100;
+    const top = Math.min(start.imageY, point.imageY) * 100;
+    const width = Math.abs(start.imageX - point.imageX) * 100;
+    const height = Math.abs(start.imageY - point.imageY) * 100;
+    if (width < 4 || height < 4) {
+      setReferencePreviewBox(null);
+      setNormalizationError('Mark the full banknote, not a small patch.');
+      return;
+    }
+    const box = { left, top, width, height };
+    setReferenceBox(box);
+    updateReferencePreview(start, point);
+    setMarkingReference(false);
+    setNormalizationError(null);
+    const sourceFile = uploadedImage ?? sampleFiles.current.get(activeCraft.id);
+    if (sourceFile) {
+      const forcedDenomination = referenceDenomination === 'auto'
+        ? uploadedImage ? undefined : '100'
+        : referenceDenomination;
+      void normalizeImage(sourceFile, visionMode, box, forcedDenomination);
+    }
   };
 
   const visionData = liveVisionOutput ?? activeCraft.vision;
@@ -296,6 +428,7 @@ export const AgentOrchestrationPage: React.FC = () => {
   const activeNegIdx = NEGOTIATION_STEPS.findIndex((s) => s.id === negotiationState);
   const rawImageUrl = uploadedImageUrl || activeCraft.workshopImageUrl;
   const normalizedImageUrl = normalization?.normalized_url || rawImageUrl;
+  const allocationUnitLabel = ondcLastOrder ? 'bags' : `${activeCraft.unitLabel}s`;
   const persistedAllocations = clusterSnapshot?.order?.allocations ?? [];
   const persistedQuantity = clusterSnapshot?.order?.quantity ?? proposal.quantity;
   const memberCapacity = clusterSnapshot?.members.length
@@ -418,8 +551,12 @@ export const AgentOrchestrationPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="relative aspect-[4/3] w-full rounded-lg overflow-hidden bg-[#EFECE6] select-none">
+              <div
+                ref={visionViewportRef}
+                className="relative aspect-[4/3] w-full rounded-lg overflow-hidden bg-[#EFECE6] select-none"
+              >
                 <img
+                  ref={rawImageRef}
                   src={rawImageUrl}
                   alt={uploadedImage ? `Uploaded ${uploadedImage.name}` : `${activeCraft.craftName} sample`}
                   referrerPolicy="no-referrer"
@@ -446,6 +583,45 @@ export const AgentOrchestrationPage: React.FC = () => {
                     <SlidersHorizontal className="w-3.5 h-3.5" />
                   </div>
                 </div>
+                {referencePreviewBox && (
+                  <div
+                    className="absolute z-20 border-2 border-dashed border-amber-500 bg-amber-300/20 pointer-events-none"
+                    style={{
+                      left: `${referencePreviewBox.left}%`,
+                      top: `${referencePreviewBox.top}%`,
+                      width: `${referencePreviewBox.width}%`,
+                      height: `${referencePreviewBox.height}%`,
+                    }}
+                  />
+                )}
+                {markingReference && (
+                  <div
+                    className="absolute inset-0 z-30 cursor-crosshair touch-none"
+                    aria-label="Drag to mark the full banknote"
+                    onPointerDown={(event) => {
+                      const point = getReferencePoint(event);
+                      if (!point) return;
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                      referenceDragStart.current = point;
+                      setReferencePreviewBox({
+                        left: point.previewX * 100,
+                        top: point.previewY * 100,
+                        width: 0,
+                        height: 0,
+                      });
+                    }}
+                    onPointerMove={(event) => {
+                      const start = referenceDragStart.current;
+                      const point = getReferencePoint(event);
+                      if (start && point) updateReferencePreview(start, point);
+                    }}
+                    onPointerUp={finishReferenceSelection}
+                    onPointerCancel={() => {
+                      referenceDragStart.current = null;
+                      setReferencePreviewBox(null);
+                    }}
+                  />
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -468,18 +644,41 @@ export const AgentOrchestrationPage: React.FC = () => {
                   {normalizing ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
                   {uploadedImage ? 'Run again' : 'Normalize sample'}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReferenceBox(null);
+                    setReferencePreviewBox(null);
+                    setMarkingReference((value) => !value);
+                  }}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                    markingReference
+                      ? 'bg-amber-100 border-amber-400 text-amber-900'
+                      : 'bg-white border-[#E2DFD7] text-[#17191C] hover:bg-[#F7F6F2]'
+                  }`}
+                >
+                  {markingReference ? 'Drag over the full note…' : referenceBox ? 'Redraw note area' : 'Mark note area'}
+                </button>
                 <span className="text-xs text-[#5C6066]">
                   {uploadedImage
                     ? `${uploadedImage.name} · ${(uploadedImage.size / 1024 / 1024).toFixed(2)} MB`
-                    : 'Upload PNG, JPEG, or WebP (max 10 MB)'}
+                    : 'Sample photo · includes a ₹100 reference note'}
                 </span>
               </div>
+              <p className="text-xs text-[#5C6066]">
+                Include a full Indian banknote beside the product. Supported notes: ₹10, ₹20, ₹50, ₹100, ₹200, ₹500 and ₹2000. If detection is wrong, mark the note area and correct its denomination.
+              </p>
 
               {normalizing && (
                 <div className="flex items-center gap-2 text-xs text-[#1E3A5F]" role="status">
                   <LoaderCircle className="w-4 h-4 animate-spin" />
                   Uploading and processing with {visionMode === 'isolate' ? 'foreground isolation' : visionMode === 'opencv' ? 'OpenCV' : 'original mode'}…
                 </div>
+              )}
+              {markingReference && (
+                <p className="text-xs text-amber-800" role="status">
+                  Drag a rectangle around the entire currency note; this region is used for color calibration.
+                </p>
               )}
               {normalizationError && (
                 <div className="flex items-center gap-2 text-xs text-[#B91C1C]" role="alert">
@@ -496,9 +695,31 @@ export const AgentOrchestrationPage: React.FC = () => {
                     </p>
                     <p className="mt-0.5">
                       {normalization.clahe_applied ? 'Local contrast enhanced with CLAHE. ' : 'Contrast left unchanged. '}
-                      {normalization.white_balance_applied ? 'Color balance adjusted.' : 'Original colors preserved.'}
+                      {normalization.color_reference === 'inr_banknote'
+                        ? `Color calibrated using the ₹${normalization.reference_denomination} note. Verify the suggested denomination below.`
+                        : 'Original colors preserved.'}
                       {normalization.isolation_applied ? ' Foreground isolated with OpenCV GrabCut.' : ''}
                     </p>
+                    <label className="mt-2 inline-flex items-center gap-2">
+                      <span>Reference note</span>
+                      <select
+                        aria-label="Reference note denomination"
+                        value={referenceDenomination}
+                        onChange={(event) => {
+                          const value = event.currentTarget.value as BanknoteDenomination | 'auto';
+                          setReferenceDenomination(value);
+                          void normalizeCurrentImage(visionMode, value);
+                        }}
+                        className="rounded border border-[#BBF7D0] bg-white px-2 py-1 text-[#17191C]"
+                      >
+                        <option value="auto">
+                          Auto-detect{normalization.reference_denomination ? ` (₹${normalization.reference_denomination})` : ''}
+                        </option>
+                        {(['10', '20', '50', '100', '200', '500', '2000'] as BanknoteDenomination[]).map((denomination) => (
+                          <option key={denomination} value={denomination}>₹{denomination}</option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
                 </div>
               )}
@@ -1084,7 +1305,7 @@ export const AgentOrchestrationPage: React.FC = () => {
                           {row.makerQrId}
                         </td>
                         <td className="py-2.5 pr-3 text-right font-mono-tabular font-medium text-[#17191C]">
-                          {row.units} {activeCraft.unitLabel}s
+                          {row.units} {allocationUnitLabel}
                         </td>
                         <td className="py-2.5 text-right font-mono-tabular font-semibold text-[#15803D]">
                           ₹{row.payoutInr.toLocaleString('en-IN')}

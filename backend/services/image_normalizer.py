@@ -10,6 +10,26 @@ from PIL import Image, ImageDraw, ImageOps
 from backend.config import settings
 
 
+_INR_NOTE_REFERENCE_BGR = {
+    '10': (75, 110, 165),
+    '20': (85, 180, 175),
+    '50': (195, 145, 55),
+    '100': (205, 185, 185),
+    '200': (55, 190, 235),
+    '500': (150, 150, 150),
+    '2000': (165, 90, 180),
+}
+
+_INR_NOTE_HSV_RANGES = {
+    '10': (3, 25, 70, 255, 55, 190),
+    '20': (25, 68, 35, 255, 75, 245),
+    '50': (78, 118, 65, 255, 50, 250),
+    '100': (92, 140, 12, 110, 65, 250),
+    '200': (16, 40, 90, 255, 115, 255),
+    '2000': (140, 179, 45, 255, 50, 250),
+}
+
+
 def _url(path: str) -> str:
     relative_path = os.path.relpath(path, settings.UPLOAD_DIR).replace('\\', '/')
     return f"{settings.public_base_url}/uploads/{relative_path.lstrip('/')}"
@@ -148,21 +168,308 @@ def _detect_note_anchor(bgr: np.ndarray) -> str:
     return '518px Standard Reference Grid'
 
 
+def _ordered_box(box: np.ndarray) -> np.ndarray:
+    points = np.asarray(box, dtype=np.float32)
+    sums = points.sum(axis=1)
+    differences = points[:, 1] - points[:, 0]
+    return np.array(
+        [
+            points[np.argmin(sums)],
+            points[np.argmin(differences)],
+            points[np.argmax(sums)],
+            points[np.argmax(differences)],
+        ],
+        dtype=np.float32,
+    )
+
+
+def _rectify_note_candidate(bgr: np.ndarray, rect: tuple) -> tuple[np.ndarray, float] | None:
+    (_, _), (width, height), _ = rect
+    short_side = min(width, height)
+    long_side = max(width, height)
+    if short_side < 18:
+        return None
+    ratio = long_side / short_side
+    if not 1.7 <= ratio <= 2.8:
+        return None
+
+    corners = _ordered_box(cv2.boxPoints(rect))
+    target = np.array([[0, 0], [239, 0], [239, 99], [0, 99]], dtype=np.float32)
+    note = cv2.warpPerspective(
+        bgr,
+        cv2.getPerspectiveTransform(corners, target),
+        (240, 100),
+        flags=cv2.INTER_CUBIC,
+    )
+    return note[8:92, 12:228], ratio
+
+
+def _note_palette_match(
+    note_bgr: np.ndarray,
+    denomination_override: str | None = None,
+) -> tuple[str, float, np.ndarray] | None:
+    hsv = cv2.cvtColor(note_bgr, cv2.COLOR_BGR2HSV)
+    candidates: list[tuple[str, np.ndarray, float]] = []
+    for denomination, (hue_min, hue_max, sat_min, sat_max, value_min, value_max) in _INR_NOTE_HSV_RANGES.items():
+        selected = (
+            (hsv[:, :, 0] >= hue_min)
+            & (hsv[:, :, 0] <= hue_max)
+            & (hsv[:, :, 1] >= sat_min)
+            & (hsv[:, :, 1] <= sat_max)
+            & (hsv[:, :, 2] >= value_min)
+            & (hsv[:, :, 2] <= value_max)
+        )
+        support = float(np.count_nonzero(selected)) / float(selected.size)
+        candidates.append((denomination, selected, support))
+
+    gray_selected = (
+        (hsv[:, :, 1] <= 38)
+        & (hsv[:, :, 2] >= 65)
+        & (hsv[:, :, 2] <= 245)
+    )
+    candidates.append((
+        '500',
+        gray_selected,
+        float(np.count_nonzero(gray_selected)) / float(gray_selected.size),
+    ))
+    if denomination_override == '500':
+        selected = (
+            (hsv[:, :, 1] <= 50)
+            & (hsv[:, :, 2] >= 45)
+            & (hsv[:, :, 2] <= 250)
+        )
+        denomination = denomination_override
+        support = float(np.count_nonzero(selected)) / float(selected.size)
+    elif denomination_override:
+        selected = (
+            (hsv[:, :, 1] >= 12)
+            & (hsv[:, :, 2] >= 45)
+            & (hsv[:, :, 2] <= 250)
+        )
+        denomination = denomination_override
+        support = float(np.count_nonzero(selected)) / float(selected.size)
+    else:
+        gray_candidate = next(candidate for candidate in candidates if candidate[0] == '500')
+        color_candidate = max(
+            (candidate for candidate in candidates if candidate[0] != '500'),
+            key=lambda candidate: candidate[2],
+        )
+        if gray_candidate[2] >= 0.6 and color_candidate[2] < 0.5:
+            denomination, selected, support = gray_candidate
+        else:
+            denomination, selected, support = color_candidate
+    minimum_support = 0.025 if denomination == '500' else 0.035
+    if (
+        (not denomination_override and support < minimum_support)
+        or np.count_nonzero(selected) < 100
+    ):
+        return None
+    if denomination == '500':
+        reference_pixels = (
+            (hsv[:, :, 1] <= 65)
+            & (hsv[:, :, 2] >= 100)
+            & (hsv[:, :, 2] <= 250)
+        )
+    else:
+        reference_pixels = (
+            (hsv[:, :, 1] >= 8)
+            & (hsv[:, :, 2] >= 105)
+            & (hsv[:, :, 2] <= 250)
+        )
+    if np.count_nonzero(reference_pixels) < 100:
+        reference_pixels = selected
+    observed_bgr = np.median(note_bgr[reference_pixels], axis=0).astype(np.uint8)
+    confidence = min(1.0, support / 0.18)
+    return denomination, confidence, observed_bgr
+
+
+def _detect_inr_note_reference(
+    bgr: np.ndarray,
+    denomination_override: str | None = None,
+) -> dict:
+    height, width = bgr.shape[:2]
+    image_area = float(height * width)
+    candidates: list[tuple[tuple, float]] = []
+
+    def add_candidate(rect: tuple, contour_area: float = 0.0) -> None:
+        (_, _), (rect_width, rect_height), _ = rect
+        rect_area = float(rect_width * rect_height)
+        if rect_area <= 0 or not 0.00035 <= rect_area / image_area <= 0.12:
+            return
+        if min(rect_width, rect_height) < max(22, height * 0.025):
+            return
+        if max(rect_width, rect_height) < max(70, width * 0.06):
+            return
+        if contour_area and contour_area / rect_area < 0.12:
+            return
+        candidates.append((rect, contour_area / rect_area if contour_area else 0.35))
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 25, 90)
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if area < image_area * 0.0002 or area > image_area * 0.12:
+            continue
+        add_candidate(cv2.minAreaRect(contour), area)
+
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    for lower_hue, upper_hue in ((0, 35), (30, 75), (80, 125), (115, 155), (145, 179)):
+        mask = cv2.inRange(
+            hsv,
+            np.array([lower_hue, 20, 45], dtype=np.uint8),
+            np.array([upper_hue, 255, 255], dtype=np.uint8),
+        )
+        mask = cv2.morphologyEx(
+            mask,
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (5, 3)),
+        )
+        color_contours, _ = cv2.findContours(
+            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        for contour in color_contours:
+            if cv2.contourArea(contour) < image_area * 0.00025:
+                continue
+            add_candidate(cv2.minAreaRect(contour), cv2.contourArea(contour))
+
+    unique_candidates: list[tuple[tuple, float]] = []
+    for rect, fill in sorted(candidates, key=lambda candidate: candidate[1], reverse=True):
+        center = rect[0]
+        if any(
+            abs(center[0] - existing[0][0][0]) < 8
+            and abs(center[1] - existing[0][0][1]) < 8
+            for existing in unique_candidates
+        ):
+            continue
+        unique_candidates.append((rect, fill))
+        if len(unique_candidates) >= 500:
+            break
+
+    best = None
+    for rect, fill in unique_candidates:
+        rectified = _rectify_note_candidate(bgr, rect)
+        if rectified is None:
+            continue
+        note, ratio = rectified
+        palette = _note_palette_match(note, denomination_override)
+        if palette is None:
+            continue
+        denomination, confidence, observed_bgr = palette
+        shape_score = max(0.0, 1.0 - abs(ratio - 2.15) / 1.3)
+        texture_score = min(1.0, float(np.std(cv2.cvtColor(note, cv2.COLOR_BGR2GRAY))) / 55.0)
+        score = 0.60 * confidence + 0.22 * shape_score + 0.12 * texture_score + 0.06 * min(1.0, fill)
+        if best is None or score > best['score']:
+            best = {
+                'denomination': denomination,
+                'confidence': round(confidence, 3),
+                'observed_bgr': observed_bgr,
+                'score': score,
+                'rect': rect,
+            }
+
+    if best is None or (not denomination_override and best['confidence'] < 0.35):
+        raise ValueError(
+            'No Indian banknote color reference was detected. Include a full, clearly visible INR note beside the product.'
+        )
+    center, (rect_width, rect_height), angle = best['rect']
+    corners = cv2.boxPoints((center, (rect_width, rect_height), angle))
+    left = max(0.0, float(np.min(corners[:, 0])))
+    top = max(0.0, float(np.min(corners[:, 1])))
+    right = min(float(width), float(np.max(corners[:, 0])))
+    bottom = min(float(height), float(np.max(corners[:, 1])))
+    best['reference_box'] = {
+        'left': round(left * 100 / width, 2),
+        'top': round(top * 100 / height, 2),
+        'width': round((right - left) * 100 / width, 2),
+        'height': round((bottom - top) * 100 / height, 2),
+    }
+    return best
+
+
+def _apply_inr_note_reference(
+    bgr: np.ndarray,
+    reference_box: tuple[float, float, float, float] | None = None,
+    denomination_override: str | None = None,
+) -> tuple[np.ndarray, dict]:
+    if reference_box:
+        left, top, box_width, box_height = reference_box
+        image_height, image_width = bgr.shape[:2]
+        x0 = round(image_width * left / 100)
+        y0 = round(image_height * top / 100)
+        x1 = round(image_width * (left + box_width) / 100)
+        y1 = round(image_height * (top + box_height) / 100)
+        note_search_area = bgr[max(0, y0):min(image_height, y1), max(0, x0):min(image_width, x1)]
+        if note_search_area.size == 0:
+            raise ValueError('The banknote reference guide does not overlap the uploaded image')
+        palette = _note_palette_match(note_search_area, denomination_override)
+        if palette is None:
+            raise ValueError(
+                'The selected banknote color was not found inside the reference guide. Reposition the note or choose Auto-detect.'
+            )
+        denomination, confidence, observed_bgr = palette
+        reference = {
+            'denomination': denomination,
+            'confidence': confidence,
+            'observed_bgr': observed_bgr,
+            'reference_box': {
+                'left': left,
+                'top': top,
+                'width': box_width,
+                'height': box_height,
+            },
+        }
+    else:
+        reference = _detect_inr_note_reference(
+            bgr,
+            denomination_override=denomination_override,
+        )
+    denomination = reference['denomination']
+    observed = np.maximum(reference['observed_bgr'].astype(np.float32), 1.0)
+    target = np.asarray(_INR_NOTE_REFERENCE_BGR[denomination], dtype=np.float32)
+    gains = np.clip(target / observed, 0.72, 1.38)
+    gains = 1.0 + (gains - 1.0) * 0.75
+    result = np.clip(bgr.astype(np.float32) * gains[None, None, :], 0, 255).astype(np.uint8)
+    return result, {
+        'denomination': denomination,
+        'confidence': reference['confidence'],
+        'color_reference': 'inr_banknote',
+        'reference_box': reference['reference_box'],
+    }
+
+
 def normalize_product_photo(
     image_bytes: bytes,
     mode: str = 'opencv',
     subdir: str = 'qa',
     apply_white_balance: bool = False,
     clahe_clip: float = 2.0,
+    color_reference: str | None = None,
+    reference_box: tuple[float, float, float, float] | None = None,
+    reference_denomination: str | None = None,
 ) -> dict:
     if mode not in {'raw', 'opencv', 'isolate'}:
         raise ValueError('mode must be raw, opencv, or isolate')
+    if color_reference not in {None, 'inr_banknote'}:
+        raise ValueError('color_reference must be None or inr_banknote')
+    if reference_denomination not in {None, '10', '20', '50', '100', '200', '500', '2000'}:
+        raise ValueError('reference_denomination must be a supported INR banknote value')
 
     started = time.perf_counter()
     source = _read(image_bytes)
     raw = Image.fromarray(cv2.cvtColor(source, cv2.COLOR_BGR2RGB))
+    working = source
+    note_reference = None
+    if mode != 'raw' and apply_white_balance and color_reference == 'inr_banknote':
+        working, note_reference = _apply_inr_note_reference(
+            source,
+            reference_box,
+            reference_denomination,
+        )
     clahe_applied = mode != 'raw'
-    white_balance_applied = bool(apply_white_balance and mode != 'raw')
+    white_balance_applied = bool(
+        apply_white_balance and mode != 'raw' and (color_reference != 'inr_banknote' or note_reference)
+    )
     kelvin_shift = 0.0
     foreground_pct = 100.0
     isolation_applied = False
@@ -171,14 +478,14 @@ def normalize_product_photo(
         output = _letterbox(source)
     elif mode == 'opencv':
         output, kelvin_shift = _normalize_color(
-            source,
-            apply_white_balance=white_balance_applied,
+            working,
+            apply_white_balance=white_balance_applied and color_reference != 'inr_banknote',
             clahe_clip=clahe_clip,
         )
     else:
         output, kelvin_shift, foreground_pct = _isolate_foreground(
-            source,
-            apply_white_balance=white_balance_applied,
+            working,
+            apply_white_balance=white_balance_applied and color_reference != 'inr_banknote',
             clahe_clip=clahe_clip,
         )
         isolation_applied = True
@@ -205,7 +512,15 @@ def normalize_product_photo(
         'color_temp_shift_k': kelvin_shift,
         'contrast_gain_pct': contrast_gain_pct,
         'foreground_pct': foreground_pct,
-        'scale_calibration': _detect_note_anchor(source),
+        'scale_calibration': (
+            f"INR ₹{note_reference['denomination']} color reference"
+            if note_reference
+            else _detect_note_anchor(source)
+        ),
+        'color_reference': note_reference['color_reference'] if note_reference else None,
+        'reference_denomination': note_reference['denomination'] if note_reference else None,
+        'calibration_confidence': note_reference['confidence'] if note_reference else None,
+        'reference_box': note_reference['reference_box'] if note_reference else None,
         'processing_ms': elapsed_ms,
     }
 

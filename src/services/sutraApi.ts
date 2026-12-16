@@ -59,7 +59,20 @@ export interface VisionNormalizationResult {
   contrast_gain_pct?: number;
   foreground_pct?: number;
   scale_calibration?: string;
+  color_reference?: 'inr_banknote' | null;
+  reference_denomination?: string | null;
+  calibration_confidence?: number | null;
+  reference_box?: BanknoteReferenceBox | null;
   processing_ms?: number;
+}
+
+export type BanknoteDenomination = '10' | '20' | '50' | '100' | '200' | '500' | '2000';
+
+export interface BanknoteReferenceBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
 }
 
 export interface VisionAllModesResult {
@@ -71,6 +84,18 @@ export interface VisionAllModesResult {
   height: number;
   entry_hash: string;
   results: Record<VisionMode, Omit<VisionNormalizationResult, 'accepted' | 'status' | 'entry_hash'>>;
+}
+
+export interface OndcOrderIntakeResponse {
+  mode: 'live';
+  orderId: string;
+  itemId: string;
+  quantity: number;
+  lockedUnitPrice: number;
+  totalInr: number;
+  routingMode: 'CLUSTER_SWARM' | 'DIRECT';
+  autoPaused: boolean;
+  entryHash: string;
 }
 
 export interface LeaderDealerChatResponse {
@@ -229,7 +254,12 @@ export const sutraApi = {
     mode: VisionMode,
     craftId: string,
     signal?: AbortSignal,
-    options?: { claheClip?: number; whiteBalance?: boolean }
+    options?: {
+      claheClip?: number;
+      whiteBalance?: boolean;
+      referenceBox?: BanknoteReferenceBox;
+      referenceDenomination?: BanknoteDenomination;
+    }
   ): Promise<VisionNormalizationResult> {
     const url = buildEndpointUrl(
       API_ENV_BASE_URLS.backend,
@@ -247,6 +277,16 @@ export const sutraApi = {
     form.set('craftId', craftId);
     if (options?.claheClip !== undefined) form.set('claheClip', String(options.claheClip));
     if (options?.whiteBalance !== undefined) form.set('whiteBalance', String(options.whiteBalance));
+    form.set('colorReference', 'inr_banknote');
+    if (options?.referenceDenomination) {
+      form.set('referenceDenomination', options.referenceDenomination);
+    }
+    if (options?.referenceBox) {
+      form.set('referenceBoxLeft', String(options.referenceBox.left));
+      form.set('referenceBoxTop', String(options.referenceBox.top));
+      form.set('referenceBoxWidth', String(options.referenceBox.width));
+      form.set('referenceBoxHeight', String(options.referenceBox.height));
+    }
 
     try {
       const response = await fetch(url, { method: 'POST', body: form, signal });
@@ -269,7 +309,12 @@ export const sutraApi = {
   async normalizeVisionAllModes(
     file: File,
     craftId: string,
-    options?: { claheClip?: number; whiteBalance?: boolean },
+    options?: {
+      claheClip?: number;
+      whiteBalance?: boolean;
+      referenceBox?: BanknoteReferenceBox;
+      referenceDenomination?: BanknoteDenomination;
+    },
     signal?: AbortSignal
   ): Promise<VisionAllModesResult> {
     const url = buildEndpointUrl(
@@ -284,6 +329,16 @@ export const sutraApi = {
     form.set('craftId', craftId);
     if (options?.claheClip !== undefined) form.set('claheClip', String(options.claheClip));
     if (options?.whiteBalance !== undefined) form.set('whiteBalance', String(options.whiteBalance));
+    form.set('colorReference', 'inr_banknote');
+    if (options?.referenceDenomination) {
+      form.set('referenceDenomination', options.referenceDenomination);
+    }
+    if (options?.referenceBox) {
+      form.set('referenceBoxLeft', String(options.referenceBox.left));
+      form.set('referenceBoxTop', String(options.referenceBox.top));
+      form.set('referenceBoxWidth', String(options.referenceBox.width));
+      form.set('referenceBoxHeight', String(options.referenceBox.height));
+    }
 
     const response = await fetch(url, { method: 'POST', body: form, signal });
     if (!response.ok) {
@@ -515,7 +570,7 @@ export const sutraApi = {
   }> {
     return postRequired(
       '/api/v1/whatsapp/leader/decision',
-      { method: 'POST', body: payload }
+      payload
     );
   },
 
@@ -577,16 +632,47 @@ export const sutraApi = {
     quantity: number;
     lockedUnitPrice: number;
     triggerClusterSwarm: boolean;
+    committedUnits?: number;
     availableWomen?: number;
     memberCapacities?: unknown[];
     catalogItems?: unknown[];
-  }): Promise<{ mode: 'live' | 'open-local' }> {
-    const live = await postIfConfigured(
-      API_ENV_BASE_URLS.backend,
+  }): Promise<OndcOrderIntakeResponse> {
+    const response = await postRequired<{
+      order_id: string;
+      item_id: string;
+      quantity: number;
+      locked_unit_price_paise: number;
+      routing_mode: 'CLUSTER_SWARM' | 'DIRECT';
+      total_inr: number;
+      auto_paused: boolean;
+      entry_hash: string;
+    }>(
       '/api/v1/ondc/orders/intake',
       payload
     );
-    return { mode: live ? 'live' : 'open-local' };
+    if (
+      typeof response.order_id !== 'string' ||
+      typeof response.item_id !== 'string' ||
+      !Number.isFinite(response.quantity) ||
+      !Number.isFinite(response.locked_unit_price_paise) ||
+      !['CLUSTER_SWARM', 'DIRECT'].includes(response.routing_mode) ||
+      !Number.isFinite(response.total_inr) ||
+      typeof response.auto_paused !== 'boolean' ||
+      typeof response.entry_hash !== 'string'
+    ) {
+      throw new Error('The ONDC backend returned an incomplete order response.');
+    }
+    return {
+      mode: 'live',
+      orderId: response.order_id,
+      itemId: response.item_id,
+      quantity: response.quantity,
+      lockedUnitPrice: response.locked_unit_price_paise / 100,
+      totalInr: response.total_inr,
+      routingMode: response.routing_mode,
+      autoPaused: response.auto_paused,
+      entryHash: response.entry_hash,
+    };
   },
 
   async dispatchWhatsappWebhook(payload: {

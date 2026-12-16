@@ -444,24 +444,6 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     includeHiddenLabor,
   ]);
 
-  // Sync cluster ledger when switching to swarm stage or changing craft
-  useEffect(() => {
-    if (backendMode !== 'live') return;
-    let cancelled = false;
-    void sutraApi.fetchClusterLedger(activeCraftId).then((res) => {
-      if (cancelled || res.mode !== 'live') return;
-      if (Array.isArray(res.clusterSplit) && res.clusterSplit.length > 0 && negotiationState === 'IDLE') {
-        setProposal((prev) => ({
-          ...prev,
-          clusterSplit: res.clusterSplit as OrderProposal['clusterSplit'],
-        }));
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [backendMode, activeCraftId, activeAgentStage, negotiationState]);
-
   const resetForCraft = useCallback(
     (craft: CraftProfile) => {
       stopVoice();
@@ -1120,41 +1102,68 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const simulateOndcBulkOrder = useCallback(
-    (quantity: number) => {
+    async (quantity: number) => {
       const unitPrice = Math.max(ondcListingPrice, bagFairPriceFloor);
       const cap = evaluateCapacityAndSwarm({
         shgWomenCount: ondcAvailableWomen,
         weeklyCapacityPerWoman: 12,
-        committedUnits: ondcCommittedUnits,
+        committedUnits: quantity === 40 ? 0 : ondcCommittedUnits,
         incomingOrderQty: quantity,
         memberCapacities: ondcMemberCapacities,
       });
 
-      const localOrderId = `ONDC-${Math.floor(1000 + Math.random() * 9000)}`;
-      const localTotalInr = quantity * unitPrice;
-      const advPct = activeCraft.swarm.advanceRequiredPercent;
-
       setOndcListingGenerated(true);
-      setOndcCommittedUnits(cap.totalUnitsRequired);
+      setAgentActionError(null);
+      try {
+        const response = await sutraApi.createOndcOrderIntake({
+          itemId: 'SHG-BAG-001',
+          quantity,
+          lockedUnitPrice: unitPrice,
+          triggerClusterSwarm: cap.routingMode === 'CLUSTER_SWARM',
+          committedUnits: quantity === 40 ? 0 : ondcCommittedUnits,
+          availableWomen: ondcAvailableWomen,
+          memberCapacities: ondcMemberCapacities,
+          catalogItems: ondcCatalogItems,
+        });
+        const receiptQuantity = response.quantity;
+        const receiptUnitPrice = response.lockedUnitPrice;
+        const totalInr = response.totalInr;
+        const routingMode: OndcOrderReceipt['routingMode'] =
+          response.routingMode === 'CLUSTER_SWARM'
+            ? 'CLUSTER_SWARM'
+            : 'SINGLE_SHG_ALLOCATION';
+        const receipt: OndcOrderReceipt = {
+          orderId: response.orderId,
+          itemName: 'Handwoven SHG Cotton-Jute Tote Bag',
+          quantity: receiptQuantity,
+          unitPriceInr: receiptUnitPrice,
+          totalInr,
+          routingMode,
+          shgsRequired: cap.shgsRequired,
+          womenEngaged: cap.womenEngaged,
+          autoPaused: response.autoPaused,
+        };
+        const ts = timeNow();
+        const advancePercent = activeCraft.swarm.advanceRequiredPercent;
+        const updatedProposal: OrderProposal = {
+          ...proposal,
+          unitPrice: receiptUnitPrice,
+          quantity: receiptQuantity,
+          totalValue: totalInr,
+          advancePercent,
+          advanceAmount: Math.round((totalInr * advancePercent) / 100),
+          clusterSplit: computeClusterSplit(activeCraft, receiptQuantity, receiptUnitPrice),
+          varianceAccepted: false,
+          dealerNote: `ONDC order ${receipt.orderId}`,
+        };
 
-      const applyOndcReceipt = (receipt: OndcOrderReceipt) => {
+        setBackendMode('live');
+        setOndcCommittedUnits(cap.totalUnitsRequired);
         setOndcLastOrder(receipt);
         setActiveSutraOrderId(receipt.orderId);
-
-      void sutraApi.createOndcOrderIntake({
-        itemId: 'SHG-BAG-001',
-        quantity,
-        lockedUnitPrice: unitPrice,
-        triggerClusterSwarm: cap.routingMode === 'CLUSTER_SWARM',
-        availableWomen: ondcAvailableWomen,
-        memberCapacities: ondcMemberCapacities,
-        catalogItems: ondcCatalogItems,
-      });
-
         setProposal(updatedProposal);
         setNegotiationState('AWAITING_LEADER_APPROVAL');
         setLeaderDecision('pending');
-
         setDealerMessages((prev) => [
           ...prev,
           {
@@ -1213,32 +1222,22 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }). Awaiting SHG Leader approval.`,
           },
         ]);
-      };
-
-      void sutraApi
-        .createOndcOrderIntake({
-          itemId: 'SHG-BAG-001',
-          quantity,
-          lockedUnitPrice: unitPrice,
-          triggerClusterSwarm: cap.routingMode === 'CLUSTER_SWARM',
-          committedUnits: ondcCommittedUnits,
-        })
-        .then((res) => {
-          if (res.mode === 'live') setBackendMode('live');
-          applyOndcReceipt({
-            orderId: res.orderId || localOrderId,
-            itemName: 'Handwoven SHG Cotton-Jute Tote Bag',
-            quantity: res.quantity ?? quantity,
-            unitPriceInr: res.lockedUnitPrice ?? unitPrice,
-            totalInr: res.totalInr ?? localTotalInr,
-            routingMode: res.routingMode ?? cap.routingMode,
-            shgsRequired: res.shgsRequired ?? cap.shgsRequired,
-            womenEngaged: res.womenEngaged ?? cap.womenEngaged,
-            autoPaused: res.autoPaused ?? cap.listingAutoPaused,
-          });
-        });
+      } catch (error) {
+        setAgentActionError(
+          error instanceof Error ? error.message : 'Unable to create the ONDC order.'
+        );
+      }
     },
-    [ondcListingPrice, bagFairPriceFloor, ondcCommittedUnits, ondcAvailableWomen, ondcMemberCapacities, ondcCatalogItems, activeCraft]
+    [
+      ondcListingPrice,
+      bagFairPriceFloor,
+      ondcCommittedUnits,
+      ondcAvailableWomen,
+      ondcMemberCapacities,
+      ondcCatalogItems,
+      activeCraft,
+      proposal,
+    ]
   );
 
   const resetOndcBridge = useCallback(() => {

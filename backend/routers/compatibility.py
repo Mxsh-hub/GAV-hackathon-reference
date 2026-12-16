@@ -226,7 +226,7 @@ async def member_inbound(payload: dict, db: AsyncSession = Depends(get_db)):
 
 @router.post('/whatsapp/leader/decision')
 async def leader_decision(payload: dict, db: AsyncSession = Depends(get_db)):
-    decision = str(payload.get('decision') or '').upper()
+    decision = str(payload.get('decision') or '').strip().upper()
     if decision not in {'REQUEST_APPROVAL', 'APPROVE', 'COUNTER'}:
         raise HTTPException(422, 'decision must be REQUEST_APPROVAL, APPROVE, or COUNTER')
     order_id = str(payload.get('orderId') or payload.get('order_id') or 'demo-500-tote')
@@ -465,6 +465,7 @@ async def ondc_order_intake(payload: dict, db: AsyncSession = Depends(get_db)):
     quantity = int(payload.get('quantity') or 500)
     unit_price_inr = int(payload.get('lockedUnitPrice') or payload.get('locked_unit_price') or payload.get('unitPrice') or 79)
     trigger_swarm = bool(payload.get('triggerClusterSwarm'))
+    committed_units = int(payload.get('committedUnits') or payload.get('committed_units') or 0)
     available_women = int(payload.get('availableWomen') or payload.get('available_women') or 0)
     member_capacity_payload = payload.get('memberCapacities') or payload.get('member_capacities') or []
     catalog_items = payload.get('catalogItems') or payload.get('catalog_items') or []
@@ -478,11 +479,12 @@ async def ondc_order_intake(payload: dict, db: AsyncSession = Depends(get_db)):
         buyer_offer_paise=buyer_offer_paise,
         true_floor_paise=floor_paise,
         unit_wage_paise=7900,
-        status='ALLOCATED' if trigger_swarm else 'INTAKE',
+        status='ALLOCATED',
         spec_json=json.dumps({
             'item_id': item_id,
             'locked_unit_price_inr': unit_price_inr,
             'trigger_cluster_swarm': trigger_swarm,
+            'committed_units': committed_units,
             'available_women': available_women,
             'member_capacities': member_capacity_payload,
             'catalog_items': catalog_items,
@@ -490,37 +492,59 @@ async def ondc_order_intake(payload: dict, db: AsyncSession = Depends(get_db)):
     )
     db.add(order)
     await db.flush()
-    if trigger_swarm:
-        if member_capacity_payload:
-            members = (await db.execute(select(Member).where(Member.active == True).order_by(Member.id))).scalars().all()
-            allocation_members = []
-            available_payload = [
-                member for member in member_capacity_payload
-                if bool(member.get('available', True))
-            ]
-            for index, member in enumerate(available_payload):
-                model_member = members[index] if index < len(members) else None
-                if not model_member:
-                    break
-                allocation_members.append({
-                    'id': model_member.id,
-                    'capacity_qty': max(0, int(member.get('weeklyCapacity') or member.get('weekly_capacity') or 0)),
+    members = (
+        await db.execute(select(Member).where(Member.active == True).order_by(Member.id))
+    ).scalars().all()
+    allocation_members = [{'id': member.id, 'capacity_qty': member.capacity_qty} for member in members]
+    requested_capacity = None
+    if member_capacity_payload:
+        available_payload = [
+            member
+            for member in member_capacity_payload
+            if bool(member.get('available', True))
+        ]
+        configured_members = []
+        for index, member in enumerate(available_payload):
+            if index >= len(members):
+                break
+            capacity = max(
+                0,
+                int(member.get('weeklyCapacity') or member.get('weekly_capacity') or 0),
+            )
+            if capacity > 0:
+                configured_members.append({
+                    'id': members[index].id,
+                    'capacity_qty': capacity,
                 })
+        configured_capacity = sum(member['capacity_qty'] for member in configured_members)
+        requested_capacity = configured_capacity
+        if configured_members:
+            allocation_members = configured_members
+            if trigger_swarm and configured_capacity < quantity:
+                allocation_members = [
+                    {'id': members[index].id, 'capacity_qty': members[index].capacity_qty}
+                    for index, member in enumerate(available_payload)
+                    if index < len(members)
+                    and int(member.get('weeklyCapacity') or member.get('weekly_capacity') or 0) > 0
+                ]
         else:
-            members = (await db.execute(select(Member).where(Member.active == True))).scalars().all()
-            allocation_members = [{'id': m.id, 'capacity_qty': m.capacity_qty} for m in members]
-        try:
-            allocations = distribute_capacity(quantity, allocation_members)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc))
-        for allocation in allocations:
-            db.add(Assignment(
-                order_id=order_id,
-                member_id=allocation['member_id'],
-                quantity=allocation['quantity'],
-                piece_rate_paise=unit_price_inr * 100,
-                cloth_meters=allocation['cloth_meters'],
-            ))
+            allocation_members = []
+    if not allocation_members:
+        raise HTTPException(422, 'No available member capacity for this order')
+    try:
+        allocations = distribute_capacity(quantity, allocation_members)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    for allocation in allocations:
+        db.add(Assignment(
+            order_id=order_id,
+            member_id=allocation['member_id'],
+            quantity=allocation['quantity'],
+            piece_rate_paise=unit_price_inr * 100,
+            cloth_meters=allocation['cloth_meters'],
+        ))
+    allocated_capacity = sum(member['capacity_qty'] for member in allocation_members)
+    stock_capacity = requested_capacity if requested_capacity is not None else allocated_capacity
     entry = await append_entry(
         db,
         order_id=order_id,
@@ -535,6 +559,8 @@ async def ondc_order_intake(payload: dict, db: AsyncSession = Depends(get_db)):
         'quantity': quantity,
         'locked_unit_price_paise': unit_price_inr * 100,
         'routing_mode': 'CLUSTER_SWARM' if trigger_swarm else 'DIRECT',
+        'total_inr': quantity * unit_price_inr,
+        'auto_paused': committed_units + quantity >= stock_capacity,
         'entry_hash': entry.entry_hash,
     }
 
@@ -819,6 +845,26 @@ def _parse_bool(value, default: bool) -> bool:
     return str(value).strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
+def _parse_reference_box(form) -> tuple[float, float, float, float] | None:
+    keys = ('referenceBoxLeft', 'referenceBoxTop', 'referenceBoxWidth', 'referenceBoxHeight')
+    values = [form.get(key) for key in keys]
+    if all(value is None or value == '' for value in values):
+        return None
+    try:
+        left, top, width, height = (float(value) for value in values)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, 'Invalid banknote reference guide coordinates') from exc
+    if (
+        min(left, top, width, height) < 0
+        or width <= 0
+        or height <= 0
+        or left + width > 100
+        or top + height > 100
+    ):
+        raise HTTPException(422, 'Banknote reference guide must be inside the image')
+    return left, top, width, height
+
+
 def _serialize_norm_result(mode: str, result: dict) -> dict:
     return {
         'mode': mode,
@@ -834,6 +880,10 @@ def _serialize_norm_result(mode: str, result: dict) -> dict:
         'contrast_gain_pct': result['contrast_gain_pct'],
         'foreground_pct': result['foreground_pct'],
         'scale_calibration': result['scale_calibration'],
+        'color_reference': result['color_reference'],
+        'reference_denomination': result['reference_denomination'],
+        'calibration_confidence': result['calibration_confidence'],
+        'reference_box': result['reference_box'],
         'processing_ms': result['processing_ms'],
     }
 
@@ -848,6 +898,8 @@ async def vision_calibrate(request: Request, db: AsyncSession = Depends(get_db))
         craft_id = str(form.get('craftId') or form.get('craft_id') or 'unknown')
         clahe_clip = float(form.get('claheClip') or 2.0)
         apply_wb = _parse_bool(form.get('whiteBalance'), mode != 'raw')
+        reference_box = _parse_reference_box(form)
+        reference_denomination = str(form.get('referenceDenomination') or '').strip() or None
         if not isinstance(file, UploadFile):
             raise HTTPException(422, 'An image file is required')
         image_bytes = await file.read(10 * 1024 * 1024 + 1)
@@ -862,6 +914,9 @@ async def vision_calibrate(request: Request, db: AsyncSession = Depends(get_db))
                 subdir='orchestration',
                 apply_white_balance=apply_wb,
                 clahe_clip=clahe_clip,
+                color_reference='inr_banknote',
+                reference_box=reference_box,
+                reference_denomination=reference_denomination,
             )
         except (
             UnidentifiedImageError,
@@ -917,6 +972,8 @@ async def vision_calibrate_all(request: Request, db: AsyncSession = Depends(get_
     craft_id = str(form.get('craftId') or form.get('craft_id') or 'unknown')
     clahe_clip = float(form.get('claheClip') or 2.0)
     apply_wb = _parse_bool(form.get('whiteBalance'), True)
+    reference_box = _parse_reference_box(form)
+    reference_denomination = str(form.get('referenceDenomination') or '').strip() or None
     if not isinstance(file, UploadFile):
         raise HTTPException(422, 'An image file is required')
     image_bytes = await file.read(10 * 1024 * 1024 + 1)
@@ -934,6 +991,9 @@ async def vision_calibrate_all(request: Request, db: AsyncSession = Depends(get_
                 subdir='orchestration',
                 apply_white_balance=(apply_wb and mode != 'raw'),
                 clahe_clip=clahe_clip,
+                color_reference='inr_banknote',
+                reference_box=reference_box,
+                reference_denomination=reference_denomination,
             )
             results[mode] = _serialize_norm_result(mode, res)
     except (
@@ -1495,24 +1555,57 @@ async def db_cluster_ledger(cluster_id: str, db: AsyncSession = Depends(get_db))
         spec = json.loads(order.spec_json or '{}')
         plan = spec.get('swarm_plan') or {}
         negotiation = spec.get('dealer_negotiation') or {}
-        unit_price = int(plan.get('unit_price_inr') or negotiation.get('unit_price_inr') or 0)
+        unit_price = int(
+            plan.get('unit_price_inr')
+            or negotiation.get('unit_price_inr')
+            or spec.get('locked_unit_price_inr')
+            or 0
+        )
         quantity = int(negotiation.get('quantity') or order.quantity)
         stored_advance_percent = negotiation.get(
             'advance_percent', plan.get('advance_percent', 30)
         )
         advance_percent = int(stored_advance_percent)
-        allocations = [
-            {
-                **allocation,
-                'memberId': allocation.get('memberId'),
-                'capacityQty': member_by_id.get(
-                    allocation.get('memberId')
-                ).capacity_qty if allocation.get('memberId') in member_by_id else int(
-                    allocation.get('capacityQty') or 0
-                ),
-            }
-            for allocation in plan.get('allocations', [])
-        ]
+        stored_allocations = plan.get('allocations') or []
+        if stored_allocations:
+            allocations = [
+                {
+                    **allocation,
+                    'memberId': allocation.get('memberId'),
+                    'capacityQty': member_by_id.get(
+                        allocation.get('memberId')
+                    ).capacity_qty if allocation.get('memberId') in member_by_id else int(
+                        allocation.get('capacityQty') or 0
+                    ),
+                }
+                for allocation in stored_allocations
+            ]
+        else:
+            persisted_assignments = (
+                await db.execute(
+                    select(Assignment)
+                    .where(Assignment.order_id == order.id)
+                    .order_by(Assignment.id)
+                )
+            ).scalars().all()
+            allocations = [
+                {
+                    'memberId': assignment.member_id,
+                    'householdName': member_by_id.get(assignment.member_id).name
+                    if assignment.member_id in member_by_id
+                    else assignment.member_id,
+                    'distance': 'Cluster Node',
+                    'units': assignment.quantity,
+                    'makerQrId': f'ONDC-{assignment.member_id}',
+                    'sharePercent': round(assignment.quantity * 100 / max(1, order.quantity), 1),
+                    'payoutInr': assignment.quantity * assignment.piece_rate_paise // 100,
+                    'isPrimary': index == 0,
+                    'capacityQty': member_by_id.get(assignment.member_id).capacity_qty
+                    if assignment.member_id in member_by_id
+                    else 0,
+                }
+                for index, assignment in enumerate(persisted_assignments)
+            ]
         proposal = None
         if negotiation:
             proposal = {

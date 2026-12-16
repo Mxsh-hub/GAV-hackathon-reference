@@ -156,32 +156,31 @@ test('sutraApi uses live backend response when fetch succeeds and falls back cle
     assert.equal(fallbackPricing.mode, 'open-local');
     assert.equal(fallbackPricing.floor, 2901);
 
-    const fallbackOndc = await sutraApi.createOndcOrderIntake({
-      itemId: 'SHG-BAG-001',
-      quantity: 500,
-      lockedUnitPrice: 79,
-      triggerClusterSwarm: true,
-      committedUnits: 108,
-    });
-    assert.equal(fallbackOndc.mode, 'open-local');
-    assert.equal(fallbackOndc.routingMode, 'CLUSTER_SWARM');
-    assert.equal(fallbackOndc.autoPaused, true);
+    await assert.rejects(
+      sutraApi.createOndcOrderIntake({
+        itemId: 'SHG-BAG-001',
+        quantity: 500,
+        lockedUnitPrice: 79,
+        triggerClusterSwarm: true,
+        committedUnits: 108,
+      }),
+      /VITE_BACKEND_API_URL is not configured/
+    );
 
-    // 3. Verify createOndcOrderIntake forwards committedUnits when live
+    // 3. Verify createOndcOrderIntake forwards committedUnits and maps live response fields
     const capturedBodies: Record<string, unknown>[] = [];
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       capturedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
       return new Response(
         JSON.stringify({
-          orderId: 'ONDC-9001',
+          order_id: 'ONDC-9001',
+          item_id: 'SHG-BAG-001',
           quantity: 90,
-          lockedUnitPrice: 79,
-          floorProtected: true,
-          totalInr: 7110,
-          routingMode: 'CLUSTER_SWARM',
-          shgsRequired: 2,
-          womenEngaged: 30,
-          autoPaused: true,
+          locked_unit_price_paise: 7900,
+          total_inr: 7110,
+          routing_mode: 'CLUSTER_SWARM',
+          auto_paused: true,
+          entry_hash: 'test-hash',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
@@ -197,6 +196,8 @@ test('sutraApi uses live backend response when fetch succeeds and falls back cle
     assert.equal(liveOndc.mode, 'live');
     assert.equal(capturedBodies[0]?.committedUnits, 108);
     assert.equal(liveOndc.routingMode, 'CLUSTER_SWARM');
+    assert.equal(liveOndc.orderId, 'ONDC-9001');
+    assert.equal(liveOndc.lockedUnitPrice, 79);
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -31,6 +31,7 @@ export const StorefrontPage: React.FC = () => {
     ondcLastOrder,
     ondcBecknCatalog,
     backendMode,
+    agentActionError,
     simulateOndcBulkOrder,
     resetOndcBridge,
     ondcCatalogItems,
@@ -548,6 +549,12 @@ export const StorefrontPage: React.FC = () => {
                   Test 40-Bag Single SHG
                 </button>
               </div>
+
+              {agentActionError && (
+                <p className="text-xs text-[#B91C1C]" role="alert">
+                  {agentActionError}
+                </p>
+              )}
 
               {ondcLastOrder && (
                 <div

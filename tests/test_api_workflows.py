@@ -2,7 +2,7 @@ import io
 import httpx
 import pytest
 import pytest_asyncio
-from PIL import Image
+from PIL import Image,ImageDraw
 from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
 from sqlalchemy.pool import StaticPool
 from backend.models import Base,Member,Order,Assignment
@@ -29,6 +29,59 @@ async def api_client():
 
 def image_bytes(color=(180,140,100)):
     f=io.BytesIO();Image.new('RGB',(120,160),color).save(f,format='PNG');return f.getvalue()
+
+def banknote_image_bytes(denomination='100'):
+    from backend.services.image_normalizer import _INR_NOTE_REFERENCE_BGR
+
+    reference_bgr = _INR_NOTE_REFERENCE_BGR[denomination]
+    reference_rgb = tuple(reversed(reference_bgr))
+    image = Image.new('RGB', (1200, 896), (92, 92, 92))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((900, 650, 1080, 730), radius=3, fill=reference_rgb, outline=(35, 45, 80), width=3)
+    draw.rectangle((912, 661, 955, 719), fill=(120, 115, 165), outline=(225, 220, 235), width=2)
+    draw.line((963, 668, 1066, 668), fill=(75, 80, 130), width=3)
+    draw.line((963, 680, 1055, 680), fill=(95, 100, 145), width=2)
+    draw.line((963, 696, 1065, 696), fill=(80, 85, 135), width=2)
+    draw.text((990, 704), denomination, fill=(45, 50, 90))
+    output = io.BytesIO()
+    image.save(output, format='PNG')
+    return output.getvalue()
+
+
+@pytest.mark.parametrize('denomination', ['10', '20', '50', '100', '200', '500', '2000'])
+def test_vision_detects_supported_inr_note_denominations(denomination):
+    from backend.services.image_normalizer import _detect_inr_note_reference, _read
+
+    detected = _detect_inr_note_reference(_read(banknote_image_bytes(denomination)))
+    assert detected['denomination'] == denomination
+
+
+def test_banknote_reference_corrects_a_simulated_camera_color_cast():
+    cv2 = pytest.importorskip('cv2')
+    import numpy as np
+    from backend.services.image_normalizer import (
+        _INR_NOTE_REFERENCE_BGR,
+        _apply_inr_note_reference,
+        _read,
+    )
+
+    source = _read(banknote_image_bytes())
+    cast = np.clip(
+        source.astype(np.float32) * np.array([0.8, 1.04, 1.15], dtype=np.float32),
+        0,
+        255,
+    ).astype(np.uint8)
+    corrected, _ = _apply_inr_note_reference(cast, (75, 72.5, 15, 9), '100')
+    target_lab = cv2.cvtColor(
+        np.uint8([[_INR_NOTE_REFERENCE_BGR['100']]]), cv2.COLOR_BGR2LAB
+    )[0, 0].astype(float)
+
+    def lab_distance(image):
+        patch = np.median(image[655:665, 1000:1040], axis=(0, 1)).astype(np.uint8)
+        patch_lab = cv2.cvtColor(np.uint8([[patch]]), cv2.COLOR_BGR2LAB)[0, 0].astype(float)
+        return float(np.linalg.norm(patch_lab - target_lab))
+
+    assert lab_distance(corrected) < lab_distance(cast) * 0.5
 
 @pytest.mark.asyncio
 async def test_http_health_and_order_intake(api_client,monkeypatch):
@@ -90,12 +143,18 @@ async def test_frontend_v1_compatibility_routes(api_client,monkeypatch):
 
     leader = await api_client.post('/api/v1/whatsapp/leader/decision', json={
         'craftId': 'pochampally-ikat',
-        'decision': 'APPROVE',
+        'decision': ' approve ',
         'unitPrice': 3450,
         'quantity': 30,
     })
     assert leader.status_code == 200, leader.text
     assert leader.json()['status'] == 'CONTRACT_LOCKED'
+
+    wrapped_leader = await api_client.post('/api/v1/whatsapp/leader/decision', json={
+        'method': 'POST',
+        'body': {'decision': 'APPROVE'},
+    })
+    assert wrapped_leader.status_code == 422
 
     pricing = await api_client.post('/api/v1/aiml/pricing/oracle', json={
         'rawMaterialCost': 1150,
@@ -121,13 +180,14 @@ async def test_frontend_v1_compatibility_routes(api_client,monkeypatch):
         'quantity': 500,
         'lockedUnitPrice': 79,
         'triggerClusterSwarm': True,
+        'committedUnits': 108,
         'availableWomen': 5,
         'memberCapacities': [
-            {'id': 'member-1', 'name': 'Member 1', 'weeklyCapacity': 120, 'available': True},
-            {'id': 'member-2', 'name': 'Member 2', 'weeklyCapacity': 120, 'available': True},
-            {'id': 'member-3', 'name': 'Member 3', 'weeklyCapacity': 120, 'available': True},
-            {'id': 'member-4', 'name': 'Member 4', 'weeklyCapacity': 120, 'available': True},
-            {'id': 'member-5', 'name': 'Member 5', 'weeklyCapacity': 120, 'available': True},
+            {'id': 'member-1', 'name': 'Member 1', 'weeklyCapacity': 12, 'available': True},
+            {'id': 'member-2', 'name': 'Member 2', 'weeklyCapacity': 12, 'available': True},
+            {'id': 'member-3', 'name': 'Member 3', 'weeklyCapacity': 12, 'available': True},
+            {'id': 'member-4', 'name': 'Member 4', 'weeklyCapacity': 12, 'available': True},
+            {'id': 'member-5', 'name': 'Member 5', 'weeklyCapacity': 12, 'available': True},
         ],
         'catalogItems': [
             {'id': 'SHG-BAG-001', 'name': 'Cotton Tote', 'priceInr': 79, 'availableQty': 72, 'active': True},
@@ -136,6 +196,33 @@ async def test_frontend_v1_compatibility_routes(api_client,monkeypatch):
     assert order.status_code == 200, order.text
     assert order.json()['routing_mode'] == 'CLUSTER_SWARM'
     assert order.json()['entry_hash']
+    assert order.json()['auto_paused'] is True
+    bulk_ledger = await api_client.get(f"/api/v1/db/shg/{order.json()['order_id']}/ledger")
+    assert bulk_ledger.status_code == 200, bulk_ledger.text
+    bulk_snapshot = bulk_ledger.json()['order']
+    assert bulk_snapshot['unit_price_inr'] == 79
+    assert sum(row['units'] for row in bulk_snapshot['allocations']) == 500
+
+    single_shg_order = await api_client.post('/api/v1/ondc/orders/intake', json={
+        'itemId': 'SHG-BAG-001',
+        'quantity': 40,
+        'lockedUnitPrice': 79,
+        'triggerClusterSwarm': False,
+        'availableWomen': 5,
+        'memberCapacities': [
+            {'id': f'member-{index}', 'name': f'Member {index}', 'weeklyCapacity': 12, 'available': True}
+            for index in range(1, 6)
+        ],
+    })
+    assert single_shg_order.status_code == 200, single_shg_order.text
+    assert single_shg_order.json()['routing_mode'] == 'DIRECT'
+    assert single_shg_order.json()['entry_hash']
+    assert single_shg_order.json()['auto_paused'] is False
+    single_ledger = await api_client.get(
+        f"/api/v1/db/shg/{single_shg_order.json()['order_id']}/ledger"
+    )
+    assert single_ledger.status_code == 200, single_ledger.text
+    assert sum(row['units'] for row in single_ledger.json()['order']['allocations']) == 40
 
     negotiation = await api_client.post('/api/v1/aiml/negotiator/evaluate', json={
         'craftId': 'pochampally-ikat',
@@ -283,7 +370,7 @@ async def test_vision_calibration_upload_normalizes_each_mode(api_client):
         response = await api_client.post(
             '/api/v1/aiml/vision/calibrate',
             data={'mode': mode, 'craftId': 'pochampally-ikat'},
-            files={'file': ('sample.png', image_bytes(), 'image/png')},
+            files={'file': ('sample.png', banknote_image_bytes(), 'image/png')},
         )
         assert response.status_code == 200, response.text
         result = response.json()
@@ -299,10 +386,30 @@ async def test_vision_calibration_upload_normalizes_each_mode(api_client):
         assert normalized_response.status_code == 200
         with Image.open(io.BytesIO(normalized_response.content)) as normalized:
             assert normalized.size == (518, 518)
+        if mode != 'raw':
+            assert result['color_reference'] == 'inr_banknote'
+            assert result['reference_denomination'] == '100'
+            assert result['reference_box'] is not None
+
+    marked_note = await api_client.post(
+        '/api/v1/aiml/vision/calibrate',
+        data={
+            'mode': 'opencv',
+            'craftId': 'pochampally-ikat',
+            'referenceBoxLeft': '74',
+            'referenceBoxTop': '71',
+            'referenceBoxWidth': '20',
+            'referenceBoxHeight': '12',
+            'referenceDenomination': '100',
+        },
+        files={'file': ('marked-note.png', banknote_image_bytes(), 'image/png')},
+    )
+    assert marked_note.status_code == 200, marked_note.text
+    assert marked_note.json()['reference_denomination'] == '100'
 
     ledger = await api_client.get('/api/ledger/demo-500-tote')
     assert ledger.status_code == 200, ledger.text
-    assert sum(entry['entry_type'] == 'VISION_CALIBRATION' for entry in ledger.json()) == 3
+    assert sum(entry['entry_type'] == 'VISION_CALIBRATION' for entry in ledger.json()) == 4
 
     invalid = await api_client.post(
         '/api/v1/aiml/vision/calibrate',
@@ -310,3 +417,10 @@ async def test_vision_calibration_upload_normalizes_each_mode(api_client):
         files={'file': ('not-an-image.txt', b'not an image', 'text/plain')},
     )
     assert invalid.status_code == 422
+
+    missing_reference = await api_client.post(
+        '/api/v1/aiml/vision/calibrate',
+        data={'mode': 'opencv', 'craftId': 'pochampally-ikat'},
+        files={'file': ('no-note.png', image_bytes(), 'image/png')},
+    )
+    assert missing_reference.status_code == 422
