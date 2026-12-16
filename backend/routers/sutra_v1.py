@@ -262,6 +262,14 @@ async def ondc_order_intake(body: OndcOrderIntakeRequest, db: AsyncSession = Dep
         committed_units=body.committedUnits,
         incoming_order_qty=body.quantity,
     )
+    use_swarm = cap['routingMode'] == 'CLUSTER_SWARM' or body.triggerClusterSwarm
+    routing_mode = 'CLUSTER_SWARM' if use_swarm else 'SINGLE_SHG_ALLOCATION'
+    shgs_required = max(2, cap['shgsRequired']) if use_swarm else cap['shgsRequired']
+    women_engaged = (
+        shgs_required * body.shgWomenCount
+        if use_swarm
+        else cap['womenEngaged']
+    )
     order_id = f"ONDC-{uuid.uuid4().hex[:6].upper()}"
     order = Order(
         id=order_id,
@@ -270,8 +278,8 @@ async def ondc_order_intake(body: OndcOrderIntakeRequest, db: AsyncSession = Dep
         buyer_offer_paise=int(body.lockedUnitPrice) * body.quantity * 100,
         true_floor_paise=int(floor_inr) * body.quantity * 100,
         unit_wage_paise=2800,
-        status='CLUSTER_SWARM' if cap['routingMode'] == 'CLUSTER_SWARM' or body.triggerClusterSwarm else 'ALLOCATED',
-        spec_json=json.dumps({'itemId': body.itemId, 'routingMode': cap['routingMode'], 'shgsRequired': cap['shgsRequired']}),
+        status='CLUSTER_SWARM' if use_swarm else 'ALLOCATED',
+        spec_json=json.dumps({'itemId': body.itemId, 'routingMode': routing_mode, 'shgsRequired': shgs_required}),
     )
     db.add(order)
     db.add(InboundEvent(
@@ -291,9 +299,9 @@ async def ondc_order_intake(body: OndcOrderIntakeRequest, db: AsyncSession = Dep
         'lockedUnitPrice': locked_price,
         'floorProtected': floor_protected,
         'totalInr': body.quantity * locked_price,
-        'routingMode': cap['routingMode'],
-        'shgsRequired': cap['shgsRequired'],
-        'womenEngaged': cap['womenEngaged'],
+        'routingMode': routing_mode,
+        'shgsRequired': shgs_required,
+        'womenEngaged': women_engaged,
         'autoPaused': cap['listingAutoPaused'],
     }
 
