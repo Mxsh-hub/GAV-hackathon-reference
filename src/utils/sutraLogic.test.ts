@@ -26,7 +26,6 @@ const MOCK_CRAFT: CraftProfile = {
   leadTimeDays: 14,
   conciseSummary: 'Handwoven double-ikat mulberry silk with natural castor-oil alizarin dyes.',
   noteBox: { left: 69, top: 63, width: 19, height: 24, rotateDeg: 18 },
-  sam2Polygon: 'polygon(8% 58%, 41% 38%, 80% 49%, 63% 85%, 24% 72%)',
   personas: {
     member: {
       name: 'Ramaiah Koli',

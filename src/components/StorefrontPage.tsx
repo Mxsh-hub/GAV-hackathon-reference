@@ -31,24 +31,36 @@ export const StorefrontPage: React.FC = () => {
     ondcLastOrder,
     simulateOndcBulkOrder,
     resetOndcBridge,
+    ondcCatalogItems,
+    addOndcCatalogItem,
+    updateOndcCatalogItem,
+    removeOndcCatalogItem,
+    ondcAvailableWomen,
+    setOndcAvailableWomen,
+    ondcMemberCapacities,
+    updateOndcMemberCapacity,
     setPage,
     setActiveAgentStage,
   } = useSutra();
 
   const [showBecknJson, setShowBecknJson] = useState<boolean>(false);
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
+  const [showAddItem, setShowAddItem] = useState<boolean>(false);
+  const [newItemName, setNewItemName] = useState<string>('Handwoven Cotton Cushion Cover');
+  const [newItemPrice, setNewItemPrice] = useState<number>(79);
 
   const fairPrice = useMemo(() => computeFairPriceFloor(GOLDEN_SAMPLE_BAG_COST), []);
 
   const capacityStatus = useMemo(
     () =>
       evaluateCapacityAndSwarm({
-        shgWomenCount: 15,
+        shgWomenCount: ondcAvailableWomen,
         weeklyCapacityPerWoman: 12,
         committedUnits: ondcCommittedUnits,
         incomingOrderQty: 0,
+        memberCapacities: ondcMemberCapacities,
       }),
-    [ondcCommittedUnits]
+    [ondcCommittedUnits, ondcAvailableWomen, ondcMemberCapacities]
   );
 
   const becknPayload = useMemo(
@@ -65,8 +77,9 @@ export const StorefrontPage: React.FC = () => {
         shgName: activeCraft.personas.leader.location,
         cityCode: 'std:040',
         isPaused: capacityStatus.listingAutoPaused,
+        catalogItems: ondcCatalogItems,
       }),
-    [ondcListingPrice, fairPrice.trueFloorInr, capacityStatus, ondcCommittedUnits, activeCraft]
+    [ondcListingPrice, fairPrice.trueFloorInr, capacityStatus, ondcCommittedUnits, activeCraft, ondcCatalogItems]
   );
 
   const becknJsonText = useMemo(() => JSON.stringify(becknPayload, null, 2), [becknPayload]);
@@ -93,6 +106,99 @@ export const StorefrontPage: React.FC = () => {
           <p className="mt-1 text-sm text-[#5C6066]">
             1-click auto-cataloging, FairPrice floor lock, live demand intake, and automatic capacity sync.
           </p>
+        </div>
+
+        <div className="pt-4 border-t border-[#E2DFD7] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-[#17191C]">Sellable ONDC Items</h3>
+              <p className="text-[10px] text-[#5C6066]">Add or remove items exposed to the catalog.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAddItem((value) => !value)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#E2DFD7] bg-white text-[11px] font-semibold text-[#1E3A5F]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Item
+            </button>
+          </div>
+
+          {showAddItem && (
+            <div className="grid grid-cols-[1fr_90px_auto] gap-2 rounded-lg bg-[#F7F6F2] border border-[#E2DFD7] p-2.5">
+              <input
+                value={newItemName}
+                onChange={(event) => setNewItemName(event.target.value)}
+                placeholder="Item name"
+                className="rounded-md border border-[#E2DFD7] bg-white px-2 py-1.5 text-[11px]"
+              />
+              <input
+                type="number"
+                min={fairPrice.trueFloorInr}
+                value={newItemPrice}
+                onChange={(event) => setNewItemPrice(Number(event.target.value))}
+                className="rounded-md border border-[#E2DFD7] bg-white px-2 py-1.5 text-[11px] font-mono-tabular"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!newItemName.trim()) return;
+                  addOndcCatalogItem({
+                    name: newItemName.trim(),
+                    shortDesc: 'Verified women-SHG handcraft listed through the ONDC bridge.',
+                    dimensionsCm: 'Custom dimensions',
+                    priceInr: Math.max(fairPrice.trueFloorInr, newItemPrice),
+                    availableQty: 24,
+                  });
+                  setShowAddItem(false);
+                }}
+                className="rounded-md bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-semibold text-white"
+              >
+                Save
+              </button>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            {ondcCatalogItems.map((item) => (
+              <div
+                key={item.id}
+                className="grid grid-cols-[1fr_70px_70px_auto] items-center gap-2 rounded-lg border border-[#E2DFD7] bg-white px-2.5 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-[11px] font-semibold text-[#17191C]">{item.name}</div>
+                  <div className="font-mono-tabular text-[9px] text-[#5C6066]">{item.id}</div>
+                </div>
+                <input
+                  type="number"
+                  min={item.floorInr}
+                  value={item.priceInr}
+                  onChange={(event) =>
+                    updateOndcCatalogItem(item.id, { priceInr: Number(event.target.value) })
+                  }
+                  aria-label={`Price for ${item.name}`}
+                  className="w-full rounded-md border border-[#E2DFD7] px-1.5 py-1 text-[10px] font-mono-tabular"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={item.availableQty}
+                  onChange={(event) =>
+                    updateOndcCatalogItem(item.id, { availableQty: Number(event.target.value) })
+                  }
+                  aria-label={`Stock for ${item.name}`}
+                  className="w-full rounded-md border border-[#E2DFD7] px-1.5 py-1 text-[10px] font-mono-tabular"
+                />
+                <button
+                  type="button"
+                  onClick={() => removeOndcCatalogItem(item.id)}
+                  className="px-2 py-1 rounded-md text-[10px] font-semibold text-[#B91C1C] border border-[#FECACA] bg-[#FEF2F2]"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
 
         <div className="flex items-center gap-3 self-start md:self-auto">
@@ -291,14 +397,81 @@ export const StorefrontPage: React.FC = () => {
                   02. Demand Intake &amp; Auto-Capacity Sync
                 </h2>
                 <p className="text-xs text-[#5C6066]">
-                  Auto-pauses ONDC stock at 100% of 15-woman SHG capacity; overflows route to Cluster Swarm.
+                  Auto-pauses ONDC stock at 100% of the available women’s member-level capacity; overflows route to Cluster Swarm.
                 </p>
+              </div>
+
+              <div className="p-4 rounded-lg bg-[#F7F6F2] border border-[#E2DFD7] space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-[#17191C]">Available Women Workers</div>
+                    <div className="text-[10px] text-[#5C6066]">Set count and individual weekly bag capacity.</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Remove available woman"
+                      onClick={() => setOndcAvailableWomen(Math.max(0, ondcAvailableWomen - 1))}
+                      className="w-7 h-7 rounded-md border border-[#E2DFD7] bg-white flex items-center justify-center"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="w-8 text-center font-mono-tabular text-xs font-bold">{ondcAvailableWomen}</span>
+                    <button
+                      type="button"
+                      aria-label="Add available woman"
+                      onClick={() => setOndcAvailableWomen(Math.min(100, ondcAvailableWomen + 1))}
+                      className="w-7 h-7 rounded-md border border-[#E2DFD7] bg-white flex items-center justify-center"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-36 overflow-y-auto sutra-scroll space-y-1.5">
+                  {ondcMemberCapacities.map((member) => (
+                    <div
+                      key={member.id}
+                      className="grid grid-cols-[1fr_1fr_auto] items-center gap-2 rounded-lg bg-white border border-[#E2DFD7] px-2.5 py-2"
+                    >
+                      <span className="text-[11px] font-semibold text-[#17191C]">{member.name}</span>
+                      <label className="text-[10px] text-[#5C6066] flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          value={member.weeklyCapacity}
+                          onChange={(event) =>
+                            updateOndcMemberCapacity(member.id, {
+                              weeklyCapacity: Number(event.target.value),
+                            })
+                          }
+                          className="w-16 rounded-md border border-[#E2DFD7] px-1.5 py-1 font-mono-tabular text-[11px]"
+                        />
+                        bags/wk
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateOndcMemberCapacity(member.id, { available: !member.available })
+                        }
+                        className={`px-2 py-1 rounded-md text-[10px] font-semibold border ${
+                          member.available
+                            ? 'bg-[#DCFCE7] border-[#86EFAC] text-[#15803D]'
+                            : 'bg-[#F7F6F2] border-[#E2DFD7] text-[#5C6066]'
+                        }`}
+                      >
+                        {member.available ? 'Available' : 'Unavailable'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="space-y-2.5 p-4 rounded-lg bg-[#F7F6F2] border border-[#E2DFD7]">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-[#17191C]">
-                    Single-SHG Workload (15 Women · 180 bags/wk)
+                    Single-SHG Workload ({ondcAvailableWomen} Women · {capacityStatus.singleShgCapacity} bags/wk)
                   </span>
                   <span
                     className={`font-mono-tabular font-semibold ${
@@ -327,9 +500,9 @@ export const StorefrontPage: React.FC = () => {
                     id="shg-load-slider"
                     type="range"
                     min={0}
-                    max={200}
-                    step={12}
-                    value={Math.min(200, ondcCommittedUnits)}
+                    max={Math.max(1, capacityStatus.singleShgCapacity * 2)}
+                    step={1}
+                    value={Math.min(capacityStatus.singleShgCapacity * 2, ondcCommittedUnits)}
                     onChange={(e) => setOndcCommittedUnits(Number(e.target.value))}
                     className="sutra-slider w-40"
                   />

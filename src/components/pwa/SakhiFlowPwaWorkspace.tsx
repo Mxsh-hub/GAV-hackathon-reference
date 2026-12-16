@@ -50,6 +50,7 @@ export const SakhiFlowPwaWorkspace: React.FC = () => {
     resetDemoData,
     isListeningMic,
     lastVoiceCommand,
+    lastVoiceLanguage,
     triggerPushToTalkCommand,
     badges,
     quorumState,
@@ -190,7 +191,7 @@ export const SakhiFlowPwaWorkspace: React.FC = () => {
                   </span>
                 ) : lastVoiceCommand ? (
                   <span className="text-[#15803D] font-medium">
-                    Voice: “{lastVoiceCommand}”
+                    {lastVoiceLanguage ? `${lastVoiceLanguage} · ` : ''}“{lastVoiceCommand}”
                   </span>
                 ) : (
                   <span>Bolkar chalayein (Hindi / Hinglish Voice)</span>

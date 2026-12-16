@@ -89,6 +89,7 @@ interface SakhiFlowPwaContextValue {
   // Global Voice Mic + Inline Audio Player
   isListeningMic: boolean;
   lastVoiceCommand: string | null;
+  lastVoiceLanguage: 'Hindi' | 'English' | 'Kannada' | null;
   triggerPushToTalkCommand: (spokenText?: string) => void;
   playingAudioId: string | null;
   toggleInlineAudio: (id: string, spokenText: string, lang?: string) => void;
@@ -172,6 +173,8 @@ interface SakhiFlowPwaContextValue {
   }) => void;
   resolveDisputeAndRerequest: () => void;
   downloadUpiBatchCsv: () => void;
+  downloadLedgerCsv: () => void;
+  downloadLedgerJson: () => void;
 
   // Right Simulator Drawer State & Actions
   simChatBubbles: SimChatBubble[];
@@ -240,6 +243,44 @@ function nowTimeLabel(): string {
   });
 }
 
+interface SpeechRecognitionResultLike {
+  0: { transcript: string };
+  isFinal: boolean;
+  length: number;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+function classifySpokenText(text: string): {
+  language: 'Hindi' | 'English' | 'Kannada';
+  locale: 'hi-IN' | 'en-IN' | 'kn-IN';
+} {
+  if (/[\u0C80-\u0CFF]/.test(text)) {
+    return { language: 'Kannada', locale: 'kn-IN' };
+  }
+  if (/[\u0900-\u097F]/.test(text)) {
+    return { language: 'Hindi', locale: 'hi-IN' };
+  }
+  return { language: 'English', locale: 'en-IN' };
+}
+
 export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -251,8 +292,10 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const [isListeningMic, setIsListeningMic] = useState<boolean>(false);
   const [lastVoiceCommand, setLastVoiceCommand] = useState<string | null>(null);
+  const [lastVoiceLanguage, setLastVoiceLanguage] = useState<'Hindi' | 'English' | 'Kannada' | null>(null);
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
   const audioHandleRef = useRef<SpeechPlaybackHandle | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const rescueTimersRef = useRef<ReturnType<typeof globalThis.setTimeout>[]>([]);
 
@@ -299,6 +342,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     return () => {
       clearRescueTimers();
+      if (recognitionRef.current) recognitionRef.current.abort();
       if (toastTimerRef.current) globalThis.clearTimeout(toastTimerRef.current);
       if (audioHandleRef.current) audioHandleRef.current.stop();
     };
@@ -411,9 +455,13 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const copyQuoteToClipboard = useCallback(() => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(bilingualQuotePreview).catch(() => undefined);
+      void navigator.clipboard.writeText(bilingualQuotePreview).then(
+        () => showToast('Bilingual counter-offer copied for buyer.'),
+        () => showToast('Clipboard access failed. Select and copy the quote preview.')
+      );
+      return;
     }
-    showToast('Bilingual counter-offer copied for buyer.');
+    showToast('Clipboard unavailable. Select and copy the quote preview.');
   }, [bilingualQuotePreview, showToast]);
 
   const sendWhatsAppQuote = useCallback(() => {
@@ -440,10 +488,23 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [bilingualQuotePreview, showToast]);
 
   const confirmOrderAndAllocate = useCallback(() => {
+    const chosen =
+      fairPriceBreakdown.counterOffers.find((offer) => offer.id === selectedOfferId) ??
+      fairPriceBreakdown.counterOffers[0];
+    if (chosen.unitPricePaise < fairPriceBreakdown.trueFloorPerUnitPaise) {
+      showToast('Cannot lock order below the protected True Floor. Choose Option A or B.');
+      return;
+    }
+    void sutraApi.createOndcOrderIntake({
+      itemId: 'SHG-BAG-001',
+      quantity: chosen.quantity,
+      lockedUnitPrice: chosen.unitPricePaise / 100,
+      triggerClusterSwarm: chosen.quantity > 180,
+    });
     setOrderLocked(true);
     setActiveScreen('production');
-    showToast('Order ORD-2026-500 locked at protected floor & allocated across 5 members.');
-  }, [showToast]);
+    showToast(`Order ORD-2026-500 locked at ₹${chosen.unitPricePaise / 100}/pc & allocated across 5 members.`);
+  }, [fairPriceBreakdown, selectedOfferId, showToast]);
 
   // Screen 2 Actions: Shortfall & Stateful Rescue
   const submitShortfallReport = useCallback(
@@ -454,17 +515,47 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       reason: string;
     }) => {
       clearRescueTimers();
+      const source = members.find((m) => m.id === params.memberId);
+      if (!source) {
+        showToast('Member not found for rescue reporting.');
+        return;
+      }
+      if (
+        !Number.isFinite(params.deliverableBags) ||
+        params.deliverableBags < 0 ||
+        params.deliverableBags > source.assignedBags
+      ) {
+        showToast(`Deliverable pieces must be between 0 and ${source.assignedBags}.`);
+        return;
+      }
+      if (!Number.isFinite(params.unusedClothMeters) || params.unusedClothMeters < 0) {
+        showToast('Unused cloth metres cannot be negative.');
+        return;
+      }
+      if (!params.reason.trim()) {
+        showToast('Add a short reason for the rescue report.');
+        return;
+      }
       const plan = buildGoldenRescuePlan(
         members,
         params.deliverableBags,
         params.unusedClothMeters,
-        params.reason
+        params.reason,
+        params.memberId
       );
 
       setRescuePlan(plan);
-      setRescueStage('ACTIVE');
+      setRescueStage(plan.deficitBags === 0 ? 'APPLIED' : 'ACTIVE');
       setUnassignedDeficit(plan.deficitBags);
       setShortfallModalMemberId(null);
+
+      void sutraApi.reportPwaShortfall({
+        orderId: 'ORD-2026-500',
+        memberId: params.memberId,
+        deliverableBags: params.deliverableBags,
+        unusedClothMeters: params.unusedClothMeters,
+        reason: params.reason,
+      });
 
       void sutraApi.dispatchWhatsappWebhook({
         senderRole: 'member',
@@ -488,8 +579,8 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
           id: `pf-2-${Date.now() + 1}`,
           timestamp: ts,
           speaker: 'SakhiFlow Rescue Agent',
-          text: `Pinged spare-capacity peers by Hindi voice: requested +15 bags from Kavya and +10 bags from Meena.`,
-          transcriptHi: 'कव्या और मीना बहन से खाली क्षमता के लिए वॉइस संदेश भेजा गया।',
+          text: `Pinged ${plan.peerMemberNames[0]} and ${plan.peerMemberNames[1]} for spare capacity.`,
+          transcriptHi: `${plan.peerMemberNames[0]} और ${plan.peerMemberNames[1]} बहन से खाली क्षमता के लिए वॉइस संदेश भेजा गया।`,
           duration: '0:07',
           tone: 'neutral',
         },
@@ -511,8 +602,9 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
 
       showToast(`Rescue initiated for ${plan.sourceMemberName}: -${plan.deficitBags} bag deficit.`);
 
-      // Step 2: Kavya partial counter-offer (+8 instead of +15) -> deficit 25 -> 17
-      const t1 = globalThis.setTimeout(() => {
+      if (plan.deficitBags > 0) {
+        // Step 2: First peer accepts a partial counter-offer.
+        const t1 = globalThis.setTimeout(() => {
         setRescueStage('AWAITING_PEER_CONSENT');
         setUnassignedDeficit(Math.max(0, plan.deficitBags - plan.kavyaExtraBags)); // 17
         setPeerFeed((prev) => [
@@ -520,34 +612,35 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
           {
             id: `pf-3-${Date.now()}`,
             timestamp: nowTimeLabel(),
-            speaker: 'Kavya · Partial Counter-Offer',
-            text: `Kavya countered: "+${plan.kavyaExtraBags} bags hi le sakti hoon" (instead of +15 requested). Deficit reduced 25 → 17 bags.`,
-            transcriptHi: `दीदी, 15 नहीं मैं +${plan.kavyaExtraBags} बैग संभाल लूँगी।`,
+            speaker: `${plan.peerMemberNames[0]} · Partial Counter-Offer`,
+            text: `${plan.peerMemberNames[0]} countered: "+${plan.kavyaExtraBags} bags available". Deficit reduced ${plan.deficitBags} → ${Math.max(0, plan.deficitBags - plan.kavyaExtraBags)} bags.`,
+            transcriptHi: `दीदी, मैं +${plan.kavyaExtraBags} बैग संभाल लूँगी।`,
             duration: '0:06',
             tone: 'neutral',
           },
         ]);
-      }, 650);
+        }, 650);
 
-      // Step 3: Auto-reroute remaining +7 overflow (+10 standby) to Meena -> deficit 17 -> 0 -> READY_FOR_LEADER
-      const t2 = globalThis.setTimeout(() => {
-        setRescueStage('READY_FOR_LEADER');
-        setUnassignedDeficit(0);
+        // Step 3: Reroute the remaining deficit to the second peer.
+        const t2 = globalThis.setTimeout(() => {
+        setRescueStage(plan.unassignedDeficit === 0 ? 'READY_FOR_LEADER' : 'AWAITING_PEER_CONSENT');
+        setUnassignedDeficit(plan.unassignedDeficit);
         setPeerFeed((prev) => [
           ...prev,
           {
             id: `pf-4-${Date.now()}`,
             timestamp: nowTimeLabel(),
-            speaker: 'Meena · Auto-Rerouted Consent',
-            text: `Agent auto-rerouted remaining +${plan.meenaOverflowBags} overflow + ${plan.meenaBaseExtraBags} standby (+${plan.meenaOverflowBags + plan.meenaBaseExtraBags} total) to Meena. Unassigned deficit is now 0 bags.`,
-            transcriptHi: `हाँ दीदी, बचे हुए बैग मुझे और 6.8 मीटर कपड़ा दे दीजिए, समय पर पूरा कर दूँगी।`,
+            speaker: `${plan.peerMemberNames[1]} · Auto-Rerouted Consent`,
+            text: `Agent rerouted ${plan.meenaOverflowBags + plan.meenaBaseExtraBags} bags to ${plan.peerMemberNames[1]}. Unassigned deficit is now ${plan.unassignedDeficit} bags.`,
+            transcriptHi: `हाँ दीदी, बचे हुए बैग मुझे दे दीजिए, मैं समय पर पूरा कर दूँगी।`,
             duration: '0:08',
             tone: 'ok',
           },
         ]);
-      }, 1450);
+        }, 1450);
 
-      rescueTimersRef.current.push(t1, t2);
+        rescueTimersRef.current.push(t1, t2);
+      }
     },
     [clearRescueTimers, members, showToast]
   );
@@ -571,21 +664,25 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       {
         id: `pf-kav-${Date.now()}`,
         timestamp: nowTimeLabel(),
-        speaker: 'Kavya (+8 Counter) → Meena (+7 Overflow)',
-        text: `Kavya accepted +${plan.kavyaExtraBags} bags (instead of +15). Remaining +${plan.meenaOverflowBags} overflow + ${plan.meenaBaseExtraBags} bags rerouted to Meena. Deficit: 25 → 17 → 0.`,
-        transcriptHi: 'कव्या ने +8 और मीना ने +17 बैग स्वीकार कर लिए हैं। लीडर अप्रूवल तैयार है।',
+        speaker: `${plan.peerMemberNames[0]} (+${plan.kavyaExtraBags}) → ${plan.peerMemberNames[1]} (+${plan.meenaOverflowBags + plan.meenaBaseExtraBags})`,
+        text: `${plan.peerMemberNames[0]} accepted +${plan.kavyaExtraBags} bags. Remaining ${plan.meenaOverflowBags + plan.meenaBaseExtraBags} bags rerouted to ${plan.peerMemberNames[1]}.`,
+        transcriptHi: `${plan.peerMemberNames[0]} ने +${plan.kavyaExtraBags} और ${plan.peerMemberNames[1]} ने +${plan.meenaOverflowBags + plan.meenaBaseExtraBags} बैग स्वीकार कर लिए हैं। लीडर अप्रूवल तैयार है।`,
         duration: '0:08',
         tone: 'ok',
       },
     ]);
-    showToast('Peer counter-offer resolved: Unassigned deficit 25 → 17 → 0. Ready for 1-Tap approval.');
+    showToast(`Peer counter-offer resolved: ${plan.sourceMemberName} deficit ${plan.deficitBags} → ${plan.unassignedDeficit}. Ready for 1-Tap approval.`);
   }, [clearRescueTimers, members, rescuePlan, showToast]);
 
   const approveRescuePlan = useCallback(() => {
     if (!rescuePlan) return;
+    void sutraApi.approvePwaRescue({
+      orderId: 'ORD-2026-500',
+      rescueId: 0,
+    });
     setMembers((prev) =>
       prev.map((m) => {
-        if (m.id === 'sunita') {
+        if (m.id === rescuePlan.sourceMemberId) {
           return {
             ...m,
             assignedBags: rescuePlan.deliverableBags,
@@ -595,7 +692,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
             spareDailyCapacity: 0,
           };
         }
-        if (m.id === 'kavya') {
+        if (m.id === rescuePlan.peerMemberIds[0]) {
           return {
             ...m,
             assignedBags: m.assignedBags + rescuePlan.kavyaExtraBags,
@@ -605,7 +702,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
             spareDailyCapacity: Math.max(0, m.spareDailyCapacity - 4),
           };
         }
-        if (m.id === 'meena') {
+        if (m.id === rescuePlan.peerMemberIds[1]) {
           const extra = rescuePlan.meenaOverflowBags + rescuePlan.meenaBaseExtraBags;
           return {
             ...m,
@@ -627,10 +724,10 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
         sender: 'SakhiFlow Rescue Agent',
         role: 'ai',
         timestamp: nowTimeLabel(),
-        text: `1-Tap Rescue Applied! Sunita: 40→15 bags, Kavya: +8 (3.2m cloth), Meena: +17 (6.8m cloth). Order remains ON TRACK.`,
+        text: `1-Tap Rescue Applied! ${rescuePlan.sourceMemberName}: ${rescuePlan.originalAssignedBags}→${rescuePlan.deliverableBags} bags, ${rescuePlan.peerMemberNames[0]}: +${rescuePlan.kavyaExtraBags}, ${rescuePlan.peerMemberNames[1]}: +${rescuePlan.meenaOverflowBags + rescuePlan.meenaBaseExtraBags}. Order remains ON TRACK.`,
       },
     ]);
-    showToast('Rescue Plan applied across Sunita, Kavya & Meena!');
+    showToast(`Rescue Plan applied across ${rescuePlan.sourceMemberName}, ${rescuePlan.peerMemberNames[0]} & ${rescuePlan.peerMemberNames[1]}!`);
   }, [rescuePlan, showToast]);
 
   // Screen 3 Actions: Day-2 QA
@@ -644,13 +741,29 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     (file: File) => {
       const url = URL.createObjectURL(file);
       setDay2SampleImageUrl(url);
-      showToast(`Loaded Day-2 inspection photo: ${file.name}`);
+      setMembers((prev) =>
+        prev.map((member) =>
+          member.id === selectedQaMemberId
+            ? {
+                ...member,
+                qaSimilarityScore: member.qaStatus === 'APPROVED' ? 94 : 84,
+                qaDefectNote: 'Uploaded Day-2 sample ready for visual comparison',
+              }
+            : member
+        )
+      );
+      showToast(`Loaded and queued Day-2 inspection photo: ${file.name}`);
     },
-    [showToast]
+    [selectedQaMemberId, showToast]
   );
 
   const approveMemberDay2Batch = useCallback(
     (memberId: string) => {
+      void sutraApi.submitPwaQaVerdict({
+        orderId: 'ORD-2026-500',
+        memberId,
+        verdict: 'APPROVE',
+      });
       setMembers((prev) =>
         prev.map((m) =>
           m.id === memberId
@@ -671,6 +784,12 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const requestMemberDay2Rework = useCallback(
     (memberId: string, fixerId: string) => {
+      void sutraApi.submitPwaQaVerdict({
+        orderId: 'ORD-2026-500',
+        memberId,
+        verdict: 'REQUEST_REWORK',
+        fixerId,
+      });
       const fixer = members.find((m) => m.id === fixerId);
       const split = computeReworkSplitPaise(3400, 2);
       setMembers((prev) =>
@@ -723,29 +842,59 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     (file: File) => {
       const url = URL.createObjectURL(file);
       setBomBillImageUrl(url);
-      setBomAudit(evaluateBomVariance(1950000, 1100000, 'Local Mandi Cash Bill', file.name));
+      const audit = evaluateBomVariance(1950000, 1100000, 'Local Mandi Cash Bill', file.name);
+      setBomAudit(audit);
+      setLedgerEntries((prev) => {
+        if (prev.some((entry) => entry.title.includes(file.name))) return prev;
+        return appendChainedLedgerEntry(prev, {
+          id: `TXN-BILL-${prev.length + 1}`,
+          timestamp: nowTimeLabel(),
+          type: 'MATERIAL_EXPENSE',
+          title: `${file.name} · Local Mandi Cash Bill`,
+          amountPaise: -audit.billedPaise,
+          varianceTag: audit.status === 'VARIANCE_REVIEW' ? `VARIANCE_REVIEW (+${audit.variancePercent}% Spike)` : undefined,
+        });
+      });
+      void sutraApi.appendPwaLedgerEntry({
+        orderId: 'ORD-2026-500',
+        entryType: 'MATERIAL_EXPENSE',
+        amountPaise: -audit.billedPaise,
+        description: `${file.name} · Local Mandi Cash Bill`,
+      });
       showToast(`Scanned receipt ${file.name} against BOM norms.`);
     },
-    [showToast]
+    [ledgerEntries, showToast]
   );
 
   const attachLeaderVarianceVoice = useCallback(
     (customTranscript?: string) => {
       const note = (customTranscript ?? leaderVoiceTranscript).trim();
-      if (!note) return;
+      if (!note) {
+        showToast('Add or record a leader voice explanation before binding.');
+        return;
+      }
       setLeaderVoiceTranscript(note);
       setLeaderVoiceAttached(true);
+      void sutraApi.appendPwaLedgerEntry({
+        orderId: 'ORD-2026-500',
+        entryType: 'ADJUSTMENT',
+        amountPaise: 0,
+        description: 'Leader Voice Clarification Bound to Cloth Bill',
+        voiceTranscript: note,
+      });
       setLedgerEntries((prev) =>
-        appendChainedLedgerEntry(prev, {
-          id: `TXN-VOICE-${prev.length + 1}`,
-          timestamp: nowTimeLabel(),
-          type: 'ADJUSTMENT',
-          title: 'Leader Voice Clarification Bound to Cloth Bill',
-          amountPaise: 0,
-          parentId: prev.some((e) => e.id === 'TXN-003') ? 'TXN-003' : prev[prev.length - 1]?.id,
-          voiceNoteTranscript: note,
-          voiceDuration: '0:10',
-        })
+        prev.some((entry) => entry.title === 'Leader Voice Clarification Bound to Cloth Bill')
+          ? prev
+          : appendChainedLedgerEntry(prev, {
+              id: `TXN-VOICE-${prev.length + 1}`,
+              timestamp: nowTimeLabel(),
+              type: 'ADJUSTMENT',
+              title: 'Leader Voice Clarification Bound to Cloth Bill',
+              amountPaise: 0,
+              parentId: prev.some((e) => e.id === 'TXN-003') ? 'TXN-003' : prev[prev.length - 1]?.id,
+              voiceNoteTranscript: note,
+              voiceDuration: '0:10',
+            })
       );
       showToast('10-second Leader voice explanation immutably chained to ledger.');
     },
@@ -759,6 +908,22 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       reason: string;
       voiceTranscript: string;
     }) => {
+      if (!params.reason.trim()) {
+        showToast('Adjustment reason is required.');
+        return;
+      }
+      if (!params.voiceTranscript.trim()) {
+        showToast('A voice-note explanation is required for linked adjustments.');
+        return;
+      }
+      if (!Number.isFinite(params.amountRupees) || params.amountRupees === 0) {
+        showToast('Enter a non-zero adjustment amount.');
+        return;
+      }
+      if (!ledgerEntries.some((entry) => entry.id === params.parentId)) {
+        showToast('Choose a valid parent ledger row.');
+        return;
+      }
       setLedgerEntries((prev) =>
         appendChainedLedgerEntry(prev, {
           id: `TXN-ADJ-${prev.length + 1}`,
@@ -771,9 +936,16 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
           voiceDuration: '0:08',
         })
       );
+      void sutraApi.appendPwaLedgerEntry({
+        orderId: 'ORD-2026-500',
+        entryType: 'ADJUSTMENT',
+        amountPaise: Math.round(params.amountRupees * 100),
+        description: `Linked Adjustment: ${params.reason}`,
+        voiceTranscript: params.voiceTranscript,
+      });
       showToast(`Appended hash-chained adjustment linked to ${params.parentId}.`);
     },
-    [showToast]
+    [ledgerEntries, showToast]
   );
 
   // Simulator Actions (Omnichannel)
@@ -901,6 +1073,64 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('Downloaded UPI Disbursement Batch CSV (5 verified members).');
   }, [payoutRows, quorumState.status, showToast]);
 
+  const downloadLedgerCsv = useCallback(() => {
+    const header = [
+      'ID',
+      'Timestamp',
+      'Type',
+      'Title',
+      'Amount (Paise)',
+      'Parent ID',
+      'Voice Transcript',
+      'Previous Hash',
+      'Entry Hash',
+    ].join(',');
+    const escapeCsv = (value: string | number | undefined) =>
+      `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const rows = ledgerEntries.map((entry) =>
+      [
+        entry.id,
+        entry.timestamp,
+        entry.type,
+        entry.title,
+        entry.amountPaise,
+        entry.parentId,
+        entry.voiceNoteTranscript,
+        entry.prevHash,
+        entry.entryHash,
+      ].map(escapeCsv).join(',')
+    );
+    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'sakhiflow-ORD-2026-500-ledger.csv';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    showToast('Downloaded hash-chained ledger CSV.');
+  }, [ledgerEntries, showToast]);
+
+  const downloadLedgerJson = useCallback(() => {
+    const exportPayload = {
+      orderId: 'ORD-2026-500',
+      chainValid: verifyLedgerChain(ledgerEntries),
+      ledgerEntries,
+      exportedAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'sakhiflow-ORD-2026-500-ledger.json';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    showToast(`Downloaded ledger JSON (${isLedgerChainValid ? 'chain valid' : 'chain alert'}).`);
+  }, [isLedgerChainValid, ledgerEntries, showToast]);
+
   const sendSimWhatsappMessage = useCallback(
     (text: string) => {
       const clean = text.trim();
@@ -988,36 +1218,53 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     [loadLowballPreset, submitShortfallReport, triggerIvrDtmf, triggerKavyaCounterOffer]
   );
 
-  const triggerPushToTalkCommand = useCallback(
-    (spokenText?: string) => {
-      if (spokenText) {
-        const lower = spokenText.toLowerCase();
-        setLastVoiceCommand(spokenText);
-        if (lower.includes('quote') || lower.includes('27')) {
-          setActiveScreen('quote');
-          loadLowballPreset();
-        } else if (lower.includes('shortfall') || lower.includes('sunita') || lower.includes('rescue')) {
-          triggerSimQuickScenario('sunita_shortfall');
-        } else if (lower.includes('qa') || lower.includes('sample') || lower.includes('day')) {
-          setActiveScreen('qa');
-          loadDay2SamplePreset();
-        } else if (lower.includes('bill') || lower.includes('quorum') || lower.includes('ledger')) {
-          setActiveScreen('ledger');
-          loadClothBillPreset();
-        } else {
-          showToast(`Voice command processed: "${spokenText}"`);
-        }
+  const processVoiceCommand = useCallback(
+    (spokenText: string) => {
+      const clean = spokenText.trim();
+      if (!clean) {
+        showToast('No speech detected. Please speak again.');
         return;
       }
 
-      setIsListeningMic(true);
-      const timer = globalThis.setTimeout(() => {
-        setIsListeningMic(false);
-        const cmd = 'Sunita ka shortfall check karo aur rescue plan dikhao';
-        setLastVoiceCommand(cmd);
+      const lower = clean.toLowerCase();
+      setLastVoiceCommand(clean);
+      const classified = classifySpokenText(clean);
+      setLastVoiceLanguage(classified.language);
+      void sutraApi.classifyPwaVoice({ text: clean }).then((serverClassification) => {
+        if (serverClassification) setLastVoiceLanguage(serverClassification.language);
+      });
+      void sutraApi.dispatchWhatsappWebhook({
+        senderRole: 'leader',
+        eventType: 'VOICE_TRANSCRIPT',
+        text: clean,
+        memberId: 'sunita',
+      });
+      setSimChatBubbles((prev) => [
+        ...prev,
+        {
+          id: `sim-voice-${Date.now()}`,
+          sender: `Leader Voice · ${classified.language}`,
+          role: 'leader',
+          timestamp: nowTimeLabel(),
+          text: clean,
+          audioTranscript: clean,
+        },
+      ]);
+      if (lower.includes('quote') || lower.includes('27')) {
+        setActiveScreen('quote');
+        loadLowballPreset();
+      } else if (lower.includes('shortfall') || lower.includes('sunita') || lower.includes('rescue')) {
         triggerSimQuickScenario('sunita_shortfall');
-      }, 950);
-      rescueTimersRef.current.push(timer);
+      } else if (lower.includes('qa') || lower.includes('sample') || lower.includes('day')) {
+        setActiveScreen('qa');
+        loadDay2SamplePreset();
+      } else if (lower.includes('bill') || lower.includes('quorum') || lower.includes('ledger')) {
+        setActiveScreen('ledger');
+        loadClothBillPreset();
+      } else {
+        setInquiryText(clean);
+        showToast(`Voice command received: "${clean}"`);
+      }
     },
     [
       loadClothBillPreset,
@@ -1028,9 +1275,94 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     ]
   );
 
+  const triggerPushToTalkCommand = useCallback(
+    (spokenText?: string) => {
+      if (spokenText) {
+        processVoiceCommand(spokenText);
+        return;
+      }
+
+      if (isListeningMic && recognitionRef.current) {
+        recognitionRef.current.stop();
+        return;
+      }
+
+      const speechWindow = window as unknown as {
+        SpeechRecognition?: SpeechRecognitionConstructor;
+        webkitSpeechRecognition?: SpeechRecognitionConstructor;
+      };
+      const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+      if (!Recognition) {
+        showToast('Voice recognition is unavailable in this browser. Use Presets or Chrome/Edge.');
+        return;
+      }
+      const locales = ['hi-IN', 'en-IN', 'kn-IN'] as const;
+      const startRecognition = (index: number) => {
+        if (index >= locales.length) {
+          recognitionRef.current = null;
+          setIsListeningMic(false);
+          showToast('No Hindi, English, or Kannada speech detected. Please speak again.');
+          return;
+        }
+
+        const recognition = new Recognition();
+        recognition.continuous = false;
+        recognition.interimResults = false;
+        recognition.lang = locales[index];
+        recognition.onstart = () => setIsListeningMic(true);
+        recognition.onresult = (event) => {
+          let transcript = '';
+          for (let i = 0; i < event.results.length; i += 1) {
+            transcript += event.results[i][0]?.transcript ?? '';
+          }
+          const classified = classifySpokenText(transcript);
+          setLastVoiceLanguage(classified.language);
+          setIsListeningMic(false);
+          recognitionRef.current = null;
+          processVoiceCommand(transcript);
+        };
+        recognition.onerror = (event) => {
+          if (event.error === 'not-allowed') {
+            recognitionRef.current = null;
+            setIsListeningMic(false);
+            showToast('Microphone permission denied. Allow microphone access and try again.');
+          } else if (event.error === 'no-speech' || event.error === 'audio-capture') {
+            startRecognition(index + 1);
+          } else {
+            recognitionRef.current = null;
+            setIsListeningMic(false);
+            showToast(`Voice recognition failed: ${event.error}`);
+          }
+        };
+        recognition.onend = () => {
+          if (recognitionRef.current === recognition) setIsListeningMic(false);
+        };
+        recognitionRef.current = recognition;
+
+        try {
+          recognition.start();
+        } catch (error) {
+          recognitionRef.current = null;
+          setIsListeningMic(false);
+          showToast('Microphone could not start. Check browser permissions.');
+          console.error('[SakhiFlow PWA] Speech recognition could not start:', error);
+        }
+      };
+
+      setLastVoiceLanguage(null);
+      startRecognition(0);
+    },
+    [isListeningMic, processVoiceCommand, showToast]
+  );
+
   const resetDemoData = useCallback(() => {
     clearRescueTimers();
     stopAudio();
+    if (recognitionRef.current) recognitionRef.current.abort();
+    recognitionRef.current = null;
+    setIsListeningMic(false);
+    setLastVoiceCommand(null);
+    setLastVoiceLanguage(null);
     setInquiryText(GOLDEN_LOWBALL_INQUIRY_TEXT);
     setSelectedOfferId('A');
     setOrderLocked(false);
@@ -1071,6 +1403,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     resetDemoData,
     isListeningMic,
     lastVoiceCommand,
+    lastVoiceLanguage,
     triggerPushToTalkCommand,
     playingAudioId,
     toggleInlineAudio,
@@ -1129,6 +1462,8 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     addLinkedAdjustment,
     resolveDisputeAndRerequest,
     downloadUpiBatchCsv,
+    downloadLedgerCsv,
+    downloadLedgerJson,
     simChatBubbles,
     sendSimWhatsappMessage,
     triggerSimQuickScenario,

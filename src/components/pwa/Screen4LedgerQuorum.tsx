@@ -40,6 +40,8 @@ export const Screen4LedgerQuorum: React.FC = () => {
     addLinkedAdjustment,
     resolveDisputeAndRerequest,
     downloadUpiBatchCsv,
+    downloadLedgerCsv,
+    downloadLedgerJson,
   } = useSakhiFlowPwa();
 
   const billInputRef = useRef<HTMLInputElement | null>(null);
@@ -325,6 +327,28 @@ export const Screen4LedgerQuorum: React.FC = () => {
             </div>
           ))}
         </div>
+      </section>
+
+      {/* Ledger Export Actions */}
+      <section className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          data-testid="pwa-download-ledger-csv-btn"
+          onClick={downloadLedgerCsv}
+          className="min-h-[44px] rounded-xl bg-[#FFFFFF] border border-[#E2DFD7] hover:bg-[#EFECE6] text-xs font-bold text-[#17191C] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <Download className="w-4 h-4 text-[#1E3A5F]" />
+          <span>Ledger CSV</span>
+        </button>
+        <button
+          type="button"
+          data-testid="pwa-download-ledger-json-btn"
+          onClick={downloadLedgerJson}
+          className="min-h-[44px] rounded-xl bg-[#1E3A5F] hover:bg-[#152B47] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <FileText className="w-4 h-4" />
+          <span>Ledger JSON</span>
+        </button>
       </section>
 
       {/* 3. Per-Member Itemized Payout Breakdown Table */}

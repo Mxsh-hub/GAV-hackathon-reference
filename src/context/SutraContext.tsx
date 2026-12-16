@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CRAFT_PROFILES } from '../data/crafts';
 import {
   AgentStage,
@@ -15,6 +15,7 @@ import {
   computeFairPriceFloor,
   evaluateCapacityAndSwarm,
   GOLDEN_SAMPLE_BAG_COST,
+  SellableCatalogItem,
 } from '../utils/ondcBridgeLogic';
 import { sutraApi } from '../services/sutraApi';
 import { playArtisanSpeech, SpeechPlaybackHandle } from '../utils/audioPlayer';
@@ -47,11 +48,17 @@ interface SutraContextValue {
   sendMemberMessage: (text: string, isBatchSubmit?: boolean) => void;
   sendLeaderMessage: (text: string) => void;
   sendDealerMessage: (text: string, preset?: 'lowball' | 'realistic' | 'custom-dye') => void;
+  dealerInboxThreads: Record<CraftId, WhatsAppMessage[]>;
+  sendDealerInboxMessage: (craftId: CraftId, text: string) => void;
+  forwardDealerMessageToGroup: (craftId: CraftId, text: string) => void;
 
   // Cross-sandbox Order Lifecycle
   negotiationState: NegotiationState;
   leaderDecision: 'none' | 'pending' | 'approved' | 'countered';
   proposal: OrderProposal;
+  agentActionError: string | null;
+  isEvaluatingOffer: boolean;
+  modelReview: { status: 'online' | 'unavailable'; summary: string } | null;
   dispatchTermsToLeader: () => void;
   approveOrderAsLeader: () => void;
   counterOrderAsLeader: () => void;
@@ -67,6 +74,14 @@ interface SutraContextValue {
   ondcLastOrder: OndcOrderReceipt | null;
   simulateOndcBulkOrder: (quantity: number) => void;
   resetOndcBridge: () => void;
+  ondcCatalogItems: SellableCatalogItem[];
+  addOndcCatalogItem: (item: Omit<SellableCatalogItem, 'id' | 'floorInr' | 'active'>) => void;
+  updateOndcCatalogItem: (id: string, updates: Partial<SellableCatalogItem>) => void;
+  removeOndcCatalogItem: (id: string) => void;
+  ondcAvailableWomen: number;
+  setOndcAvailableWomen: (count: number) => void;
+  ondcMemberCapacities: { id: string; name: string; weeklyCapacity: number; available: boolean }[];
+  updateOndcMemberCapacity: (id: string, updates: { weeklyCapacity?: number; available?: boolean }) => void;
 
   // Variance Clause Modal
   isVarianceModalOpen: boolean;
@@ -216,7 +231,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Orchestration controls
   const [activeAgentStage, setActiveAgentStage] = useState<AgentStage>('vision');
   const [visionMode, setVisionModeState] = useState<VisionMode>('opencv');
-  const [compareSlider, setCompareSlider] = useState<number>(34);
+  const [compareSlider, setCompareSlider] = useState<number>(50);
 
   const [rawMaterialCost, setRawMaterialCost] = useState<number>(activeCraft.pricing.rawMaterial);
   const [masterDays, setMasterDays] = useState<number>(activeCraft.pricing.defaultMasterDays);
@@ -244,9 +259,50 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [memberMessages, setMemberMessages] = useState<WhatsAppMessage[]>(initialBundle.memberMessages);
   const [leaderMessages, setLeaderMessages] = useState<WhatsAppMessage[]>(initialBundle.leaderMessages);
   const [dealerMessages, setDealerMessages] = useState<WhatsAppMessage[]>(initialBundle.dealerMessages);
+  const [dealerInboxThreads, setDealerInboxThreads] = useState<Record<CraftId, WhatsAppMessage[]>>(() =>
+    CRAFT_PROFILES.reduce((threads, craft) => {
+      const fresh = buildInitialThreads(craft);
+      threads[craft.id] = fresh.dealerMessages;
+      return threads;
+    }, {} as Record<CraftId, WhatsAppMessage[]>)
+  );
   const [proposal, setProposal] = useState<OrderProposal>(initialBundle.initialProposal);
   const [negotiationState, setNegotiationState] = useState<NegotiationState>('IDLE');
   const [leaderDecision, setLeaderDecision] = useState<'none' | 'pending' | 'approved' | 'countered'>('none');
+  const [agentActionError, setAgentActionError] = useState<string | null>(null);
+  const [isEvaluatingOffer, setIsEvaluatingOffer] = useState(false);
+  const negotiationRequestId = useRef(0);
+  const [modelReview, setModelReview] = useState<{
+    status: 'online' | 'unavailable';
+    summary: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void sutraApi
+      .getClusterLedger(`agent-${activeCraft.id}`, controller.signal)
+      .then((snapshot) => {
+        if (controller.signal.aborted || !snapshot.order) return;
+        if (snapshot.order.proposal) setProposal(snapshot.order.proposal);
+        if (snapshot.order.negotiation_state) {
+          setNegotiationState(snapshot.order.negotiation_state);
+        }
+        setLeaderDecision(snapshot.order.leader_decision);
+        if (snapshot.order.model_status && snapshot.order.model_summary) {
+          setModelReview({
+            status: snapshot.order.model_status,
+            summary: snapshot.order.model_summary,
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setAgentActionError(
+          error instanceof Error ? error.message : 'Unable to load the persisted agent order.'
+        );
+      });
+    return () => controller.abort();
+  }, [activeCraft.id]);
   const [isVarianceModalOpen, setIsVarianceModalOpen] = useState<boolean>(false);
 
   // Page 3: ONDC Seller Bridge state
@@ -254,8 +310,30 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [ondcListingGenerated, setOndcListingGenerated] = useState<boolean>(false);
   const [ondcListingPrice, setOndcListingPriceState] = useState<number>(bagFairPriceFloor);
   const [ondcFloorProtectedNotice, setOndcFloorProtectedNotice] = useState<boolean>(false);
-  const [ondcCommittedUnits, setOndcCommittedUnits] = useState<number>(108); // 60% of 180 single-SHG cap
+  const [ondcCommittedUnits, setOndcCommittedUnits] = useState<number>(108);
   const [ondcLastOrder, setOndcLastOrder] = useState<OndcOrderReceipt | null>(null);
+  const [ondcAvailableWomen, setOndcAvailableWomenState] = useState<number>(15);
+  const [ondcMemberCapacities, setOndcMemberCapacities] = useState<
+    { id: string; name: string; weeklyCapacity: number; available: boolean }[]
+  >([
+    { id: 'member-1', name: 'Member 1', weeklyCapacity: 12, available: true },
+    { id: 'member-2', name: 'Member 2', weeklyCapacity: 12, available: true },
+    { id: 'member-3', name: 'Member 3', weeklyCapacity: 12, available: true },
+    { id: 'member-4', name: 'Member 4', weeklyCapacity: 12, available: true },
+    { id: 'member-5', name: 'Member 5', weeklyCapacity: 12, available: true },
+  ]);
+  const [ondcCatalogItems, setOndcCatalogItems] = useState<SellableCatalogItem[]>([
+    {
+      id: 'SHG-BAG-001',
+      name: 'Handwoven SHG Cotton-Jute Tote Bag',
+      shortDesc: 'Handwoven natural cotton-jute tote with indigo border.',
+      dimensionsCm: '36 × 28 × 12 cm',
+      priceInr: bagFairPriceFloor,
+      floorInr: bagFairPriceFloor,
+      availableQty: 72,
+      active: true,
+    },
+  ]);
 
   // Voice playback
   const [isPlayingVoice, setIsPlayingVoice] = useState<boolean>(false);
@@ -295,9 +373,6 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const setVisionMode = useCallback((mode: VisionMode) => {
     setVisionModeState(mode);
-    if (mode === 'raw') setCompareSlider(92);
-    if (mode === 'opencv') setCompareSlider(34);
-    if (mode === 'sam2') setCompareSlider(0);
   }, []);
 
   const resetForCraft = useCallback(
@@ -309,13 +384,18 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setDailyFairWage(craft.pricing.defaultDailyWage);
       setIncludeHiddenLabor(true);
       setVisionModeState('opencv');
-      setCompareSlider(34);
+      setCompareSlider(50);
       setMemberMessages(fresh.memberMessages);
       setLeaderMessages(fresh.leaderMessages);
       setDealerMessages(fresh.dealerMessages);
+      setDealerInboxThreads((threads) => ({ ...threads, [craft.id]: fresh.dealerMessages }));
       setProposal(fresh.initialProposal);
       setNegotiationState('IDLE');
       setLeaderDecision('none');
+      setAgentActionError(null);
+      negotiationRequestId.current += 1;
+      setIsEvaluatingOffer(false);
+      setModelReview(null);
       setIsVarianceModalOpen(false);
     },
     [stopVoice]
@@ -455,6 +535,10 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const trimmed = text.trim();
       if (!trimmed) return;
       const ts = timeNow();
+      const orderId = `agent-${activeCraft.id}`;
+      const currentRequestId = ++negotiationRequestId.current;
+      setAgentActionError(null);
+      setIsEvaluatingOffer(true);
 
       const dealerMsg: WhatsAppMessage = {
         id: `d-${Date.now()}`,
@@ -466,6 +550,10 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
 
       setDealerMessages((prev) => [...prev, dealerMsg]);
+      setDealerInboxThreads((threads) => ({
+        ...threads,
+        [activeCraftId]: [...(threads[activeCraftId] ?? []), dealerMsg],
+      }));
 
       void sutraApi
         .evaluateDealerNegotiation({
@@ -474,12 +562,28 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           floor: pricingComputed.floor,
           wholesale: pricingComputed.wholesale,
           currentProposal: proposal,
+          orderId,
+          pricingInputs: {
+            rawMaterialCost,
+            masterDays,
+            dailyFairWage,
+            hiddenHouseholdLabor: activeCraft.pricing.hiddenHouseholdLabor,
+            includeHiddenLabor,
+            wholesaleMarginSpread:
+              activeCraft.pricing.recommendedWholesale - activeCraft.pricing.walkAwayFloor,
+            retailToWholesaleRatio:
+              activeCraft.pricing.recommendedRetail / activeCraft.pricing.recommendedWholesale,
+          },
           preset,
         })
         .then((evaluated) => {
           setProposal(evaluated.proposal);
           setNegotiationState(evaluated.nextState);
           setLeaderDecision('none');
+          setModelReview({
+            status: evaluated.model_status,
+            summary: evaluated.model_summary,
+          });
 
           setDealerMessages((prev) => [
             ...prev,
@@ -494,11 +598,27 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               canDispatchToLeader: true,
             },
           ]);
+          setDealerInboxThreads((threads) => ({
+            ...threads,
+            [activeCraftId]: [
+              ...(threads[activeCraftId] ?? []),
+              {
+                id: `d-inbox-${Date.now() + 1}`,
+                direction: 'incoming',
+                senderLabel: 'SUTRA Wholesale Agent',
+                timestamp: timeNow(),
+                kind: 'dealer-quote',
+                actionTag: evaluated.actionTag,
+                text: evaluated.replyText,
+                canDispatchToLeader: true,
+              },
+            ],
+          }));
 
           // Sync live shielded status into SHG Leader sandbox immediately
           const leaderAlertText =
             evaluated.nextState === 'LOWBALL_BLOCKED'
-              ? `Shielded below-floor offer from ${activeCraft.personas.dealer.name}. Member chat protected; countered at ₹${evaluated.proposal.unitPrice.toLocaleString('en-IN')}/${activeCraft.unitLabel}.`
+              ? `Shielded below-floor offer from ${activeCraft.personas.dealer.name}. No quote was dispatched; the cost floor remains protected.`
               : evaluated.nextState === 'SWARM_QUOTED'
               ? `Live quote drafted for ${activeCraft.personas.dealer.name}: ${evaluated.proposal.quantity} ${activeCraft.unitLabel}s @ ₹${evaluated.proposal.unitPrice.toLocaleString('en-IN')} (${evaluated.proposal.clusterSplit.length} SHG homes). Waiting for dealer to dispatch terms.`
               : `${activeCraft.personas.dealer.name} asked about custom dye/handmade variance. Agent shared GI tolerance policy.`;
@@ -513,9 +633,140 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               text: leaderAlertText,
             },
           ]);
+        })
+        .catch((error: unknown) => {
+          setAgentActionError(
+            error instanceof Error ? error.message : 'Unable to evaluate this dealer offer.'
+          );
+        })
+        .finally(() => {
+          if (currentRequestId === negotiationRequestId.current) {
+            setIsEvaluatingOffer(false);
+          }
         });
     },
-    [activeCraft, pricingComputed.floor, pricingComputed.wholesale, proposal]
+    [
+      activeCraft,
+      activeCraftId,
+      dailyFairWage,
+      includeHiddenLabor,
+      masterDays,
+      pricingComputed.floor,
+      pricingComputed.wholesale,
+      proposal,
+      rawMaterialCost,
+    ]
+  );
+
+  const sendDealerInboxMessage = useCallback(
+    (craftId: CraftId, text: string) => {
+      const craft = CRAFT_PROFILES.find((item) => item.id === craftId) ?? CRAFT_PROFILES[0];
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const ts = timeNow();
+      const outgoing: WhatsAppMessage = {
+        id: `d-inbox-out-${Date.now()}`,
+        direction: 'outgoing',
+        senderLabel: craft.personas.leader.name,
+        timestamp: ts,
+        kind: 'text',
+        text: trimmed,
+      };
+      setDealerInboxThreads((threads) => ({
+        ...threads,
+        [craftId]: [...(threads[craftId] ?? []), outgoing],
+      }));
+      void sutraApi.dispatchWhatsappWebhook({
+        senderRole: 'leader',
+        eventType: 'DEALER_REPLY',
+        memberId: craft.personas.dealer.name,
+        text: trimmed,
+      });
+      const initial = buildInitialThreads(craft).initialProposal;
+      const pricingInputs = {
+        rawMaterialCost: craft.pricing.rawMaterial,
+        masterDays: craft.pricing.defaultMasterDays,
+        dailyFairWage: craft.pricing.defaultDailyWage,
+        hiddenHouseholdLabor: craft.pricing.hiddenHouseholdLabor,
+        includeHiddenLabor: true,
+        wholesaleMarginSpread:
+          craft.pricing.recommendedWholesale - craft.pricing.walkAwayFloor,
+        retailToWholesaleRatio:
+          craft.pricing.recommendedRetail / craft.pricing.recommendedWholesale,
+      };
+      void sutraApi
+        .evaluateDealerNegotiation({
+          craft,
+          text: trimmed,
+          floor: craft.pricing.walkAwayFloor,
+          wholesale: craft.pricing.recommendedWholesale,
+          currentProposal: initial,
+          orderId: `agent-${craft.id}`,
+          pricingInputs,
+        })
+        .then((evaluated) => {
+          const reply: WhatsAppMessage = {
+            id: `d-inbox-reply-${Date.now() + 1}`,
+            direction: 'incoming',
+            senderLabel: craft.personas.dealer.name,
+            timestamp: timeNow(),
+            kind: 'dealer-quote',
+            actionTag: evaluated.actionTag,
+            text: evaluated.replyText,
+            canDispatchToLeader: true,
+          };
+          setDealerInboxThreads((threads) => ({
+            ...threads,
+            [craftId]: [...(threads[craftId] ?? []), reply],
+          }));
+        })
+        .catch((error: unknown) => {
+          setAgentActionError(
+            error instanceof Error ? error.message : 'Unable to evaluate this dealer message.'
+          );
+        });
+    },
+    []
+  );
+
+  const forwardDealerMessageToGroup = useCallback(
+    (craftId: CraftId, text: string) => {
+      const craft = CRAFT_PROFILES.find((item) => item.id === craftId) ?? CRAFT_PROFILES[0];
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const ts = timeNow();
+      setLeaderMessages((prev) => [
+        ...prev,
+        {
+          id: `l-forward-${Date.now()}`,
+          direction: 'outgoing',
+          senderLabel: craft.personas.leader.name,
+          timestamp: ts,
+          kind: 'text',
+          actionTag: `Forwarded from ${craft.personas.dealer.name}`,
+          text: trimmed,
+        },
+      ]);
+      setMemberMessages((prev) => [
+        ...prev,
+        {
+          id: `m-forward-${Date.now() + 1}`,
+          direction: 'incoming',
+          senderLabel: craft.personas.leader.name,
+          timestamp: ts,
+          kind: 'text',
+          actionTag: `Dealer message: ${craft.shortName}`,
+          text: trimmed,
+        },
+      ]);
+      void sutraApi.dispatchWhatsappWebhook({
+        senderRole: 'leader',
+        eventType: 'FORWARD_DEALER_TO_GROUP',
+        memberId: craft.personas.member.name,
+        text: trimmed,
+      });
+    },
+    []
   );
 
   const pushApprovalCardToLeader = useCallback(
@@ -567,77 +818,115 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setIsVarianceModalOpen(true);
       return;
     }
-    pushApprovalCardToLeader(proposal, activeCraft);
+    setAgentActionError(null);
+    void sutraApi
+      .submitLeaderDecision({
+        orderId: `agent-${activeCraft.id}`,
+        craftId: activeCraft.id,
+        decision: 'REQUEST_APPROVAL',
+        unitPrice: proposal.unitPrice,
+        quantity: proposal.quantity,
+        varianceAccepted: proposal.varianceAccepted,
+      })
+      .then(() => pushApprovalCardToLeader(proposal, activeCraft))
+      .catch((error: unknown) => {
+        setAgentActionError(
+          error instanceof Error ? error.message : 'Unable to send this quote for approval.'
+        );
+      });
   }, [proposal, activeCraft, pushApprovalCardToLeader]);
 
   const confirmVarianceAndDispatch = useCallback(() => {
     const signedProposal: OrderProposal = { ...proposal, varianceAccepted: true };
-    setProposal(signedProposal);
-    setIsVarianceModalOpen(false);
-    pushApprovalCardToLeader(signedProposal, activeCraft);
+    setAgentActionError(null);
+    void sutraApi
+      .submitLeaderDecision({
+        orderId: `agent-${activeCraft.id}`,
+        craftId: activeCraft.id,
+        decision: 'REQUEST_APPROVAL',
+        unitPrice: signedProposal.unitPrice,
+        quantity: signedProposal.quantity,
+        varianceAccepted: true,
+      })
+      .then(() => {
+        setProposal(signedProposal);
+        setIsVarianceModalOpen(false);
+        pushApprovalCardToLeader(signedProposal, activeCraft);
+      })
+      .catch((error: unknown) => {
+        setAgentActionError(
+          error instanceof Error ? error.message : 'Unable to send this quote for approval.'
+        );
+      });
   }, [proposal, activeCraft, pushApprovalCardToLeader]);
 
   const approveOrderAsLeader = useCallback(() => {
-    const ts = timeNow();
-    setLeaderDecision('approved');
-    setNegotiationState('CONTRACT_LOCKED');
+    setAgentActionError(null);
+    void sutraApi
+      .submitLeaderDecision({
+        orderId: `agent-${activeCraft.id}`,
+        craftId: activeCraft.id,
+        decision: 'APPROVE',
+        unitPrice: proposal.unitPrice,
+        quantity: proposal.quantity,
+      })
+      .then(() => {
+        const ts = timeNow();
+        setLeaderDecision('approved');
+        setNegotiationState('CONTRACT_LOCKED');
+        const primaryAlloc = proposal.clusterSplit[0];
 
-    void sutraApi.submitLeaderDecision({
-      craftId: activeCraft.id,
-      decision: 'APPROVE',
-      unitPrice: proposal.unitPrice,
-      quantity: proposal.quantity,
-    });
+        setLeaderMessages((prev) => [
+          ...prev,
+          {
+            id: `l-ok-${Date.now()}`,
+            direction: 'outgoing',
+            senderLabel: activeCraft.personas.leader.name,
+            timestamp: ts,
+            kind: 'escrow-dispatch',
+            actionTag: 'Order Approved & Escrow Released',
+            text: `Approved ${proposal.quantity} ${activeCraft.unitLabel}s. UPI Escrow advance ₹${proposal.advanceAmount.toLocaleString('en-IN')} unlocked across ${proposal.clusterSplit.length} SHG households.`,
+          },
+        ]);
 
-    const primaryAlloc = proposal.clusterSplit[0];
+        setMemberMessages((prev) => [
+          ...prev,
+          {
+            id: `m-alloc-${Date.now() + 1}`,
+            direction: 'incoming',
+            senderLabel: `SHG Leader · ${activeCraft.personas.leader.name}`,
+            timestamp: ts,
+            kind: 'escrow-dispatch',
+            actionTag: 'Production Assigned',
+            text: `Order confirmed! Your household allocation: ${primaryAlloc?.units ?? proposal.quantity} ${activeCraft.unitLabel}s (${primaryAlloc?.makerQrId ?? 'SUTRA-01'}). Raw-material UPI advance credited.`,
+          },
+        ]);
 
-    setLeaderMessages((prev) => [
-      ...prev,
-      {
-        id: `l-ok-${Date.now()}`,
-        direction: 'outgoing',
-        senderLabel: activeCraft.personas.leader.name,
-        timestamp: ts,
-        kind: 'escrow-dispatch',
-        actionTag: 'Order Approved & Escrow Released',
-        text: `Approved ${proposal.quantity} ${activeCraft.unitLabel}s. UPI Escrow advance ₹${proposal.advanceAmount.toLocaleString('en-IN')} unlocked across ${proposal.clusterSplit.length} SHG households.`,
-      },
-    ]);
-
-    setMemberMessages((prev) => [
-      ...prev,
-      {
-        id: `m-alloc-${Date.now() + 1}`,
-        direction: 'incoming',
-        senderLabel: `SHG Leader · ${activeCraft.personas.leader.name}`,
-        timestamp: ts,
-        kind: 'escrow-dispatch',
-        actionTag: 'Production Assigned',
-        text: `Order confirmed! Your household allocation: ${primaryAlloc?.units ?? proposal.quantity} ${activeCraft.unitLabel}s (${primaryAlloc?.makerQrId ?? 'SUTRA-01'}). Raw-material UPI advance credited.`,
-      },
-    ]);
-
-    setDealerMessages((prev) => [
-      ...prev,
-      {
-        id: `d-locked-${Date.now() + 2}`,
-        direction: 'incoming',
-        senderLabel: 'SUTRA Wholesale Agent',
-        timestamp: ts,
-        kind: 'escrow-dispatch',
-        actionTag: 'Contract Locked',
-        text: `SHG Leader ${activeCraft.personas.leader.name} approved your order! ${proposal.quantity} ${activeCraft.unitLabel}s scheduled for ${proposal.deadlineDays}-day dispatch via unified IndiaPost/ONDC pickup.`,
-      },
-    ]);
+        setDealerMessages((prev) => [
+          ...prev,
+          {
+            id: `d-locked-${Date.now() + 2}`,
+            direction: 'incoming',
+            senderLabel: 'SUTRA Wholesale Agent',
+            timestamp: ts,
+            kind: 'escrow-dispatch',
+            actionTag: 'Contract Locked',
+            text: `SHG Leader ${activeCraft.personas.leader.name} approved your order! ${proposal.quantity} ${activeCraft.unitLabel}s scheduled for ${proposal.deadlineDays}-day dispatch via unified IndiaPost/ONDC pickup.`,
+          },
+        ]);
+      })
+      .catch((error: unknown) => {
+        setAgentActionError(
+          error instanceof Error ? error.message : 'Unable to approve this order.'
+        );
+      });
   }, [activeCraft, proposal]);
 
   const counterOrderAsLeader = useCallback(() => {
-    const ts = timeNow();
     const bumpedRate = Math.round(proposal.unitPrice * 1.06);
     const newTotal = bumpedRate * proposal.quantity;
     const newAdvance = Math.round(newTotal * (proposal.advancePercent / 100));
     const updatedSplit = computeClusterSplit(activeCraft, proposal.quantity, bumpedRate);
-
     const updatedProposal: OrderProposal = {
       ...proposal,
       unitPrice: bumpedRate,
@@ -646,54 +935,64 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       clusterSplit: updatedSplit,
     };
 
-    setProposal(updatedProposal);
-    setLeaderDecision('countered');
-    setNegotiationState('SWARM_QUOTED');
+    setAgentActionError(null);
+    void sutraApi
+      .submitLeaderDecision({
+        orderId: `agent-${activeCraft.id}`,
+        craftId: activeCraft.id,
+        decision: 'COUNTER',
+        unitPrice: bumpedRate,
+        quantity: proposal.quantity,
+      })
+      .then(() => {
+        const ts = timeNow();
+        setProposal(updatedProposal);
+        setLeaderDecision('countered');
+        setNegotiationState('SWARM_QUOTED');
 
-    void sutraApi.submitLeaderDecision({
-      craftId: activeCraft.id,
-      decision: 'COUNTER',
-      unitPrice: bumpedRate,
-      quantity: proposal.quantity,
-    });
+        setLeaderMessages((prev) => [
+          ...prev,
+          {
+            id: `l-cnt-${Date.now()}`,
+            direction: 'outgoing',
+            senderLabel: activeCraft.personas.leader.name,
+            timestamp: ts,
+            kind: 'text',
+            actionTag: 'Counter Sent',
+            text: `Requested updated wholesale rate of ₹${bumpedRate.toLocaleString('en-IN')}/${activeCraft.unitLabel} due to current yarn/material costs.`,
+          },
+        ]);
 
-    setLeaderMessages((prev) => [
-      ...prev,
-      {
-        id: `l-cnt-${Date.now()}`,
-        direction: 'outgoing',
-        senderLabel: activeCraft.personas.leader.name,
-        timestamp: ts,
-        kind: 'text',
-        actionTag: 'Counter Sent',
-        text: `Requested updated wholesale rate of ₹${bumpedRate.toLocaleString('en-IN')}/${activeCraft.unitLabel} due to current yarn/material costs.`,
-      },
-    ]);
+        setDealerMessages((prev) => [
+          ...prev,
+          {
+            id: `d-cnt-${Date.now() + 1}`,
+            direction: 'incoming',
+            senderLabel: 'SUTRA Wholesale Agent',
+            timestamp: ts,
+            kind: 'dealer-quote',
+            actionTag: 'SHG Leader Counter-Offer',
+            canDispatchToLeader: true,
+            text: `SHG Leader ${activeCraft.personas.leader.name} proposed ₹${bumpedRate.toLocaleString('en-IN')}/${activeCraft.unitLabel} (Total ₹${newTotal.toLocaleString('en-IN')}, Advance ₹${newAdvance.toLocaleString('en-IN')}). The dealer must confirm the counter before a new approval request.`,
+          },
+        ]);
 
-    setDealerMessages((prev) => [
-      ...prev,
-      {
-        id: `d-cnt-${Date.now() + 1}`,
-        direction: 'incoming',
-        senderLabel: 'SUTRA Wholesale Agent',
-        timestamp: ts,
-        kind: 'dealer-quote',
-        actionTag: 'SHG Leader Counter-Offer',
-        canDispatchToLeader: true,
-        text: `SHG Leader ${activeCraft.personas.leader.name} proposed ₹${bumpedRate.toLocaleString('en-IN')}/${activeCraft.unitLabel} (Total ₹${newTotal.toLocaleString('en-IN')}, Advance ₹${newAdvance.toLocaleString('en-IN')}). Click below to resend acceptance.`,
-      },
-    ]);
-
-    setMemberMessages((prev) => [
-      ...prev,
-      {
-        id: `m-cnt-${Date.now() + 2}`,
-        direction: 'system',
-        senderLabel: 'SUTRA',
-        timestamp: ts,
-        text: `SHG Leader ${activeCraft.personas.leader.name} countered dealer offer to ₹${bumpedRate.toLocaleString('en-IN')}/${activeCraft.unitLabel} to protect material margins.`,
-      },
-    ]);
+        setMemberMessages((prev) => [
+          ...prev,
+          {
+            id: `m-cnt-${Date.now() + 2}`,
+            direction: 'system',
+            senderLabel: 'SUTRA',
+            timestamp: ts,
+            text: `SHG Leader ${activeCraft.personas.leader.name} countered dealer offer to ₹${bumpedRate.toLocaleString('en-IN')}/${activeCraft.unitLabel} to protect material margins.`,
+          },
+        ]);
+      })
+      .catch((error: unknown) => {
+        setAgentActionError(
+          error instanceof Error ? error.message : 'Unable to send the leader counter-offer.'
+        );
+      });
   }, [activeCraft, proposal]);
 
   const generateOndcListing = useCallback(() => {
@@ -702,8 +1001,15 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     void sutraApi.generateOndcCatalog({
       itemId: 'SHG-BAG-001',
       fairPriceFloorInr: bagFairPriceFloor,
+      availableQty: Math.max(
+        0,
+        ondcCatalogItems.reduce((sum, item) => sum + (item.active ? item.availableQty : 0), 0)
+      ),
+      availableWomen: ondcAvailableWomen,
+      memberCapacities: ondcMemberCapacities,
+      catalogItems: ondcCatalogItems,
     });
-  }, [bagFairPriceFloor]);
+  }, [bagFairPriceFloor, ondcAvailableWomen, ondcMemberCapacities, ondcCatalogItems]);
 
   const setOndcListingPrice = useCallback(
     (price: number) => {
@@ -722,10 +1028,11 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (quantity: number) => {
       const unitPrice = Math.max(ondcListingPrice, bagFairPriceFloor);
       const cap = evaluateCapacityAndSwarm({
-        shgWomenCount: 15,
+        shgWomenCount: ondcAvailableWomen,
         weeklyCapacityPerWoman: 12,
         committedUnits: ondcCommittedUnits,
         incomingOrderQty: quantity,
+        memberCapacities: ondcMemberCapacities,
       });
 
       const orderId = `ONDC-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -754,6 +1061,9 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         quantity,
         lockedUnitPrice: unitPrice,
         triggerClusterSwarm: cap.routingMode === 'CLUSTER_SWARM',
+        availableWomen: ondcAvailableWomen,
+        memberCapacities: ondcMemberCapacities,
+        catalogItems: ondcCatalogItems,
       });
 
       // Push live ONDC order straight into SakhiFlow WhatsApp Sandboxes & Cluster Swarm
@@ -834,7 +1144,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         },
       ]);
     },
-    [ondcListingPrice, bagFairPriceFloor, ondcCommittedUnits, activeCraft]
+    [ondcListingPrice, bagFairPriceFloor, ondcCommittedUnits, ondcAvailableWomen, ondcMemberCapacities, ondcCatalogItems, activeCraft]
   );
 
   const resetOndcBridge = useCallback(() => {
@@ -842,7 +1152,105 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setOndcLastOrder(null);
     setOndcListingPriceState(bagFairPriceFloor);
     setOndcFloorProtectedNotice(false);
+    setOndcAvailableWomenState(15);
+    setOndcMemberCapacities((members) =>
+      members.map((member) => ({ ...member, weeklyCapacity: 12, available: true }))
+    );
   }, [bagFairPriceFloor]);
+
+  const setOndcAvailableWomen = useCallback((count: number) => {
+    const safeCount = Math.max(0, Math.min(100, Math.round(count)));
+    setOndcAvailableWomenState(safeCount);
+    setOndcMemberCapacities((members) => {
+      if (safeCount > members.length) {
+        const expanded = [...members];
+        for (let index = members.length; index < safeCount; index += 1) {
+          expanded.push({
+            id: `member-${index + 1}`,
+            name: `Member ${index + 1}`,
+            weeklyCapacity: 12,
+            available: true,
+          });
+        }
+        return expanded;
+      }
+      return members.map((member, index) => ({
+        ...member,
+        available: index < safeCount,
+      }));
+    });
+  }, []);
+
+  const updateOndcMemberCapacity = useCallback(
+    (id: string, updates: { weeklyCapacity?: number; available?: boolean }) => {
+      setOndcMemberCapacities((members) => {
+        const next = members.map((member) =>
+          member.id === id
+            ? {
+                ...member,
+                weeklyCapacity:
+                  updates.weeklyCapacity !== undefined
+                    ? Math.max(0, Math.min(500, Math.round(updates.weeklyCapacity)))
+                    : member.weeklyCapacity,
+                available: updates.available ?? member.available,
+              }
+            : member
+        );
+        setOndcAvailableWomenState(next.filter((member) => member.available).length);
+        return next;
+      });
+    },
+    []
+  );
+
+  const addOndcCatalogItem = useCallback(
+    (item: Omit<SellableCatalogItem, 'id' | 'floorInr' | 'active'>) => {
+      const id = `SHG-ITEM-${Date.now().toString().slice(-6)}`;
+      setOndcCatalogItems((items) => [
+        ...items,
+        {
+          ...item,
+          id,
+          floorInr: bagFairPriceFloor,
+          priceInr: Math.max(item.priceInr, bagFairPriceFloor),
+          availableQty: Math.max(0, item.availableQty),
+          active: true,
+        },
+      ]);
+      void sutraApi.generateOndcCatalog({
+        itemId: id,
+        fairPriceFloorInr: bagFairPriceFloor,
+      });
+    },
+    [bagFairPriceFloor]
+  );
+
+  const updateOndcCatalogItem = useCallback(
+    (id: string, updates: Partial<SellableCatalogItem>) => {
+      setOndcCatalogItems((items) =>
+        items.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                ...updates,
+                priceInr: updates.priceInr
+                  ? Math.max(item.floorInr, updates.priceInr)
+                  : item.priceInr,
+                availableQty:
+                  updates.availableQty !== undefined
+                    ? Math.max(0, updates.availableQty)
+                    : item.availableQty,
+              }
+            : item
+        )
+      );
+    },
+    []
+  );
+
+  const removeOndcCatalogItem = useCallback((id: string) => {
+    setOndcCatalogItems((items) => items.filter((item) => item.id !== id));
+  }, []);
 
   const value: SutraContextValue = {
     page,
@@ -854,12 +1262,18 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     memberMessages,
     leaderMessages,
     dealerMessages,
+    dealerInboxThreads,
     sendMemberMessage,
     sendLeaderMessage,
     sendDealerMessage,
+    sendDealerInboxMessage,
+    forwardDealerMessageToGroup,
     negotiationState,
     leaderDecision,
     proposal,
+    agentActionError,
+    isEvaluatingOffer,
+    modelReview,
     dispatchTermsToLeader,
     approveOrderAsLeader,
     counterOrderAsLeader,
@@ -873,6 +1287,14 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     ondcLastOrder,
     simulateOndcBulkOrder,
     resetOndcBridge,
+    ondcCatalogItems,
+    addOndcCatalogItem,
+    updateOndcCatalogItem,
+    removeOndcCatalogItem,
+    ondcAvailableWomen,
+    setOndcAvailableWomen,
+    ondcMemberCapacities,
+    updateOndcMemberCapacity,
     isVarianceModalOpen,
     setIsVarianceModalOpen,
     confirmVarianceAndDispatch,

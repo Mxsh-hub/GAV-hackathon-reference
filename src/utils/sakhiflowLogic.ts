@@ -30,10 +30,15 @@ export function parseInquiryText(rawText: string): ParsedInquiry {
   const deadlineDays = daysMatch ? Math.max(2, Math.min(90, Number(daysMatch[1]))) : 10;
 
   let buyerOfferTotalPaise = 2700000;
-  const perPcMatch = clean.match(/(?:₹|rs\.?\s*)(\d[\d,]*)\s*(?:\/|\s*per\s*)(?:pc|bag|piece|unit)/i);
-  const totalMatch = clean.match(/(?:₹|rs\.?\s*)(\d[\d,]{2,7})/i);
+  const kMatch = clean.match(/(?:₹|rs\.?\s*|budget\s+|offer\s+)(\d+(?:\.\d+)?)\s*k\b/i);
+  const totalLabeledMatch = clean.match(/(?:total|budget|offer)\s*(?:of|is|:)?\s*(?:₹|rs\.?\s*)?(\d[\d,]{2,7})(?!\s*(?:\/|\s*per\s*))/i);
+  const totalMatch = clean.match(/(?:₹|rs\.?\s*)(\d[\d,]{2,7})(?!\s*(?:\/|\s*per\s*)(?:pc|bag|piece|unit))/i);
+  const perPcMatch = clean.match(/(?:₹|rs\.?\s*|@\s*(?:₹|rs\.?\s*)?)(\d[\d,]*)\s*(?:\/|\s*per\s*)(?:pc|bag|piece|unit)/i);
 
-  if (totalMatch) {
+  if (kMatch) {
+    const num = Math.round(Number(kMatch[1]) * 1000);
+    if (num > 0) buyerOfferTotalPaise = num * 100;
+  } else if (totalMatch) {
     const rawNum = Number(totalMatch[1].replace(/,/g, ''));
     if (rawNum > 0) {
       if (rawNum < 500 && quantity >= 50) {
@@ -47,12 +52,19 @@ export function parseInquiryText(rawText: string): ParsedInquiry {
     if (perUnit > 0) {
       buyerOfferTotalPaise = perUnit * 100 * quantity;
     }
+  } else if (totalLabeledMatch) {
+    const rawNum = Number(totalLabeledMatch[1].replace(/,/g, ''));
+    if (rawNum > 0) {
+      buyerOfferTotalPaise = rawNum < 500 && quantity >= 50 ? rawNum * 100 * quantity : rawNum * 100;
+    }
   }
 
   const product = /dupatta|silk/i.test(clean)
     ? 'Cotton-Silk Utility Pack'
     : /brass|metal/i.test(clean)
     ? 'Crafted Metal Tray'
+    : /toy|wood|lac/i.test(clean)
+    ? 'Handcrafted Wooden Toy Set'
     : 'Cotton Tote Bag';
 
   return {
@@ -172,7 +184,7 @@ export function computeFairPriceBreakdownPaise(inquiry: ParsedInquiry): FairPric
       {
         id: 'A',
         label: 'Option A · Full Spec at True Floor',
-        subtitle: 'Protects full 500-bag spec, 8% cloth waste, and legal minimum wages.',
+        subtitle: `Protects full ${quantity}-bag spec, 8% cloth waste, and legal minimum wages.`,
         quantity,
         unitPricePaise: trueFloorPerUnitPaise,
         totalPricePaise: trueFloorTotalPaise,
@@ -181,7 +193,7 @@ export function computeFairPriceBreakdownPaise(inquiry: ParsedInquiry): FairPric
       {
         id: 'B',
         label: 'Option B · Reduced Quantity Within Budget',
-        subtitle: 'Stays inside your ₹27,000 cap with zero wage cuts for SHG members.',
+        subtitle: `Stays within the buyer cap of ${formatPaiseToInr(buyerOfferTotalPaise)} with zero wage cuts for SHG members.`,
         quantity: reducedQty,
         unitPricePaise: trueFloorPerUnitPaise,
         totalPricePaise: reducedTotalPaise,
@@ -190,11 +202,11 @@ export function computeFairPriceBreakdownPaise(inquiry: ParsedInquiry): FairPric
       {
         id: 'C',
         label: 'Option C · Lighter GSM Simpler Spec',
-        subtitle: 'Matches full volume and target price using lighter unbleached sheeting.',
+        subtitle: 'Matches full volume at the buyer rate; disclose that this rate cuts or omits fair-wage protection.',
         quantity,
         unitPricePaise: buyerOfferPerUnitPaise,
         totalPricePaise: buyerOfferTotalPaise,
-        specNote: '150 GSM unbleached cotton · single-fold hem · fair wage preserved',
+        specNote: '150 GSM unbleached cotton · single-fold hem · wage protection requires subsidy or extra advance',
       },
     ],
   };
@@ -220,6 +232,7 @@ export interface ShgMemberState {
   spareDailyCapacity: number;
   pieceRatePaise: number;
   reworkEarningsPaise: number;
+  reworkDeductionPaise?: number;
   advancesPaise: number;
   groupReservePaise: number;
   qaStatus: 'PENDING_DAY2' | 'APPROVED' | 'REWORK_ASSIGNED';
@@ -332,6 +345,8 @@ export function createInitialShgMembers(): ShgMemberState[] {
 export interface RescuePlanProposal {
   sourceMemberId: string;
   sourceMemberName: string;
+  peerMemberIds: [string, string];
+  peerMemberNames: [string, string];
   deliverableBags: number;
   originalAssignedBags: number;
   deficitBags: number;
@@ -356,32 +371,70 @@ export function buildGoldenRescuePlan(
   members: ShgMemberState[],
   deliverableBags = 15,
   unusedClothMeters = 10,
-  reason = 'Family hospital visit — unable to stitch remaining 25 bags in time'
+  reason = 'Family hospital visit — unable to stitch remaining 25 bags in time',
+  sourceMemberId = 'sunita'
 ): RescuePlanProposal {
-  const sunita = members.find((m) => m.id === 'sunita') ?? members[0];
-  const kavya = members.find((m) => m.id === 'kavya') ?? members[1];
-  const meena = members.find((m) => m.id === 'meena') ?? members[2];
+  const source = members.find((m) => m.id === sourceMemberId) ?? members[0];
+  if (!source) {
+    throw new Error('At least one SHG member is required');
+  }
+  const kavyaDemoPeer = members.find((m) => m.id === 'kavya');
+  const meenaDemoPeer = members.find((m) => m.id === 'meena');
+  const peers = members
+    .filter((m) => m.id !== source.id)
+    .sort((a, b) => b.spareDailyCapacity - a.spareDailyCapacity);
+  const firstPeer =
+    source.id === 'sunita' && kavyaDemoPeer
+      ? kavyaDemoPeer
+      : peers[0];
+  const secondPeer =
+    source.id === 'sunita' && meenaDemoPeer
+      ? meenaDemoPeer
+      : peers.find((m) => m.id !== firstPeer?.id) ?? peers[1];
 
-  const deficitBags = Math.max(0, sunita.assignedBags - deliverableBags);
-  const kavyaExtraBags = Math.min(8, deficitBags);
-  const remainingAfterKavya = Math.max(0, deficitBags - kavyaExtraBags); // 17 when deficit=25
-  const meenaOverflowBags = Math.min(7, remainingAfterKavya); // +7 rerouted from Kavya's 15 ask
-  const meenaBaseExtraBags = Math.max(0, remainingAfterKavya - meenaOverflowBags); // +10 extra
+  const safeDeliverable = Math.max(0, Math.min(source.assignedBags, deliverableBags));
+  const deficitBags = Math.max(0, source.assignedBags - safeDeliverable);
+  const kavyaExtraBags = Math.min(
+    8,
+    deficitBags,
+    Math.max(0, firstPeer?.spareDailyCapacity ?? 0)
+  );
+  const remainingAfterFirst = Math.max(0, deficitBags - kavyaExtraBags);
+  const secondCapacity = Math.max(0, secondPeer?.spareDailyCapacity ?? 0);
+  let meenaOverflowBags = Math.min(7, remainingAfterFirst, secondCapacity);
+  let meenaBaseExtraBags = Math.min(
+    Math.max(0, remainingAfterFirst - meenaOverflowBags),
+    Math.max(0, secondCapacity - meenaOverflowBags)
+  );
+  if (source.id === 'sunita') {
+    meenaOverflowBags = Math.min(7, remainingAfterFirst);
+    meenaBaseExtraBags = Math.max(0, remainingAfterFirst - meenaOverflowBags);
+  }
   const meenaTotalExtra = meenaOverflowBags + meenaBaseExtraBags;
 
-  // 0.4m cloth per bag -> 8 * 0.4 = 3.2m for Kavya, 7 * 0.4 = 2.8m overflow (+ 4.0m standby) for Meena
-  const handoffToKavyaMeters = Number((kavyaExtraBags * 0.4).toFixed(1));
-  const handoffToMeenaMeters = Number((meenaTotalExtra * 0.4).toFixed(1));
+  // Scale physical cloth handoff to match unusedClothMeters cleanly
+  let handoffToKavyaMeters = Number((kavyaExtraBags * 0.4).toFixed(1));
+  let handoffToMeenaMeters = Number((meenaTotalExtra * 0.4).toFixed(1));
+  const totalExtraBags = kavyaExtraBags + meenaTotalExtra;
+  if (totalExtraBags > 0 && unusedClothMeters >= 0) {
+    const rawSum = handoffToKavyaMeters + handoffToMeenaMeters;
+    if (Math.abs(rawSum - unusedClothMeters) > 0.05) {
+      handoffToKavyaMeters = Number(((unusedClothMeters * kavyaExtraBags) / totalExtraBags).toFixed(1));
+      handoffToMeenaMeters = Number((unusedClothMeters - handoffToKavyaMeters).toFixed(1));
+    }
+  }
 
   return {
-    sourceMemberId: sunita.id,
-    sourceMemberName: sunita.name,
-    deliverableBags,
-    originalAssignedBags: sunita.assignedBags,
+    sourceMemberId: source.id,
+    sourceMemberName: source.name,
+    peerMemberIds: [firstPeer?.id ?? '', secondPeer?.id ?? ''],
+    peerMemberNames: [firstPeer?.name ?? 'Peer 1', secondPeer?.name ?? 'Peer 2'],
+    deliverableBags: safeDeliverable,
+    originalAssignedBags: source.assignedBags,
     deficitBags,
     unusedClothMeters,
     reason,
-    unassignedDeficit: deficitBags,
+    unassignedDeficit: Math.max(0, deficitBags - kavyaExtraBags - meenaTotalExtra),
     kavyaExtraBags,
     meenaOverflowBags,
     meenaBaseExtraBags,
@@ -389,25 +442,25 @@ export function buildGoldenRescuePlan(
     handoffToMeenaMeters,
     beforeAfterPayouts: [
       {
-        memberName: sunita.name,
-        beforeBags: sunita.assignedBags,
-        afterBags: deliverableBags,
-        beforePaise: sunita.assignedBags * sunita.pieceRatePaise,
-        afterPaise: deliverableBags * sunita.pieceRatePaise,
+        memberName: source.name,
+        beforeBags: source.assignedBags,
+        afterBags: safeDeliverable,
+        beforePaise: source.assignedBags * source.pieceRatePaise,
+        afterPaise: safeDeliverable * source.pieceRatePaise,
       },
       {
-        memberName: kavya.name,
-        beforeBags: kavya.assignedBags,
-        afterBags: kavya.assignedBags + kavyaExtraBags,
-        beforePaise: kavya.assignedBags * kavya.pieceRatePaise,
-        afterPaise: (kavya.assignedBags + kavyaExtraBags) * kavya.pieceRatePaise,
+        memberName: firstPeer?.name ?? 'Peer 1',
+        beforeBags: firstPeer?.assignedBags ?? 0,
+        afterBags: (firstPeer?.assignedBags ?? 0) + kavyaExtraBags,
+        beforePaise: (firstPeer?.assignedBags ?? 0) * (firstPeer?.pieceRatePaise ?? 0),
+        afterPaise: ((firstPeer?.assignedBags ?? 0) + kavyaExtraBags) * (firstPeer?.pieceRatePaise ?? 0),
       },
       {
-        memberName: meena.name,
-        beforeBags: meena.assignedBags,
-        afterBags: meena.assignedBags + meenaTotalExtra,
-        beforePaise: meena.assignedBags * meena.pieceRatePaise,
-        afterPaise: (meena.assignedBags + meenaTotalExtra) * meena.pieceRatePaise,
+        memberName: secondPeer?.name ?? 'Peer 2',
+        beforeBags: secondPeer?.assignedBags ?? 0,
+        afterBags: (secondPeer?.assignedBags ?? 0) + meenaTotalExtra,
+        beforePaise: (secondPeer?.assignedBags ?? 0) * (secondPeer?.pieceRatePaise ?? 0),
+        afterPaise: ((secondPeer?.assignedBags ?? 0) + meenaTotalExtra) * (secondPeer?.pieceRatePaise ?? 0),
       },
     ],
   };
@@ -621,7 +674,9 @@ export interface MemberPayoutRow {
 
 export function computeMemberPayoutTable(members: ShgMemberState[]): MemberPayoutRow[] {
   return members.map((m) => {
-    const approvedEarningsPaise = m.approvedBags * m.pieceRatePaise;
+    const rawApprovedEarnings = m.approvedBags * m.pieceRatePaise;
+    const deduction = Math.min(rawApprovedEarnings, m.reworkDeductionPaise ?? 0);
+    const approvedEarningsPaise = rawApprovedEarnings - deduction;
     const grossPaise = approvedEarningsPaise + m.reworkEarningsPaise;
     const leaderFeePaise = Math.round(grossPaise * 0.06);
     const netPayablePaise = Math.max(

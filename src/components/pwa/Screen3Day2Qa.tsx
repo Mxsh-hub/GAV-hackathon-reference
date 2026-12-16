@@ -21,7 +21,7 @@ export const Screen3Day2Qa: React.FC = () => {
   } = useSakhiFlowPwa();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [confirmReworkOpen, setConfirmReworkOpen] = useState<boolean>(true);
+  const [confirmReworkOpen, setConfirmReworkOpen] = useState<boolean>(false);
 
   const selectedMember =
     members.find((m) => m.id === selectedQaMemberId) ?? members[1] ?? members[0];
@@ -193,8 +193,16 @@ export const Screen3Day2Qa: React.FC = () => {
           <button
             type="button"
             data-testid="pwa-qa-approve-btn"
-            onClick={() => approveMemberDay2Batch(selectedMember.id)}
-            className="min-h-[46px] rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            onClick={() => {
+              approveMemberDay2Batch(selectedMember.id);
+              setConfirmReworkOpen(false);
+            }}
+            disabled={selectedMember.qaStatus === 'APPROVED'}
+            className={`min-h-[46px] rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              selectedMember.qaStatus === 'APPROVED'
+                ? 'bg-[#86EFAC] cursor-not-allowed'
+                : 'bg-[#15803D] hover:bg-[#166534] cursor-pointer'
+            }`}
           >
             <CheckCircle2 className="w-4 h-4" />
             <span>Approve Batch</span>
@@ -203,7 +211,12 @@ export const Screen3Day2Qa: React.FC = () => {
             type="button"
             data-testid="pwa-qa-rework-toggle-btn"
             onClick={() => setConfirmReworkOpen(true)}
-            className="min-h-[46px] rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            disabled={selectedMember.qaStatus === 'REWORK_ASSIGNED'}
+            className={`min-h-[46px] rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              selectedMember.qaStatus === 'REWORK_ASSIGNED'
+                ? 'bg-[#FCD34D] cursor-not-allowed'
+                : 'bg-[#D97706] hover:bg-[#B45309] cursor-pointer'
+            }`}
           >
             <Wrench className="w-4 h-4" />
             <span>Request Rework</span>
@@ -262,7 +275,10 @@ export const Screen3Day2Qa: React.FC = () => {
             <button
               type="button"
               data-testid="pwa-confirm-rework-btn"
-              onClick={() => requestMemberDay2Rework(selectedMember.id, chosenFixer?.id ?? 'meena')}
+              onClick={() => {
+                requestMemberDay2Rework(selectedMember.id, chosenFixer?.id ?? 'meena');
+                setConfirmReworkOpen(false);
+              }}
               className="w-full min-h-[42px] rounded-lg bg-[#17191C] hover:bg-[#2E3138] text-white text-xs font-bold cursor-pointer transition-colors"
             >
               Confirm 70/30 Rework Assignment to {chosenFixer?.name}

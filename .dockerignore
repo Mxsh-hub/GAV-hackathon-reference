@@ -1,0 +1,8 @@
+**
+!requirements.txt
+!backend/
+!backend/**
+!scripts/
+!scripts/**
+!reports/
+!reports/**

@@ -6,14 +6,15 @@ export type SandboxRole = 'member' | 'leader' | 'dealer';
 
 export type AgentStage = 'vision' | 'pricing' | 'negotiator' | 'swarm';
 
-export type VisionMode = 'raw' | 'opencv' | 'sam2';
+export type VisionMode = 'raw' | 'opencv' | 'isolate';
 
 export type NegotiationState =
   | 'IDLE'
   | 'LOWBALL_BLOCKED'
   | 'SWARM_QUOTED'
   | 'AWAITING_LEADER_APPROVAL'
-  | 'CONTRACT_LOCKED';
+  | 'CONTRACT_LOCKED'
+  | 'COUNTERED';
 
 export type EndpointTeam = 'Backend' | 'Database' | 'AI / ML';
 
@@ -78,7 +79,6 @@ export interface CraftProfile {
     height: number;
     rotateDeg: number;
   };
-  sam2Polygon: string;
   personas: {
     member: PersonaProfile;
     leader: PersonaProfile;

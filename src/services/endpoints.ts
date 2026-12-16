@@ -1,10 +1,14 @@
 import { OpenEndpointSpec } from '../types/sutra';
 
 export const API_ENV_BASE_URLS = {
-  backend: (import.meta.env?.VITE_BACKEND_API_URL as string | undefined)?.trim() || '',
-  database: (import.meta.env?.VITE_DATABASE_API_URL as string | undefined)?.trim() || '',
-  aiml: (import.meta.env?.VITE_AIML_API_URL as string | undefined)?.trim() || '',
-  whatsappWebhook: (import.meta.env?.VITE_WHATSAPP_WEBHOOK_URL as string | undefined)?.trim() || '',
+  backend: (import.meta.env?.VITE_BACKEND_API_URL as string | undefined)?.trim()
+    || (import.meta.env?.DEV ? 'http://localhost:8000' : ''),
+  database: (import.meta.env?.VITE_DATABASE_API_URL as string | undefined)?.trim()
+    || (import.meta.env?.DEV ? 'http://localhost:8000' : ''),
+  aiml: (import.meta.env?.VITE_AIML_API_URL as string | undefined)?.trim()
+    || (import.meta.env?.DEV ? 'http://localhost:8000' : ''),
+  whatsappWebhook: (import.meta.env?.VITE_WHATSAPP_WEBHOOK_URL as string | undefined)?.trim()
+    || (import.meta.env?.DEV ? 'http://localhost:8000' : ''),
 } as const;
 
 export const OPEN_ENDPOINTS: OpenEndpointSpec[] = [
@@ -154,12 +158,12 @@ export const OPEN_ENDPOINTS: OpenEndpointSpec[] = [
     team: 'AI / ML',
     method: 'POST',
     path: '/api/v1/aiml/vision/calibrate',
-    envVar: 'VITE_AIML_API_URL',
-    purpose: 'Run OpenCV ₹100 note scale/white-balance calibration, SAM-2 pixel-locked segmentation, and Bhashini ASR-to-GI extraction.',
+    envVar: 'VITE_BACKEND_API_URL',
+    purpose: 'Upload an image for an original baseline, pixel-preserving OpenCV contrast normalization, or OpenCV GrabCut foreground isolation; save the source, result, and ledger event.',
     samplePayload: {
       craftId: 'pochampally-ikat',
       mode: 'opencv',
-      preserveOriginalCraftPixels: true,
+      file: '<multipart image file>',
     },
   },
   {

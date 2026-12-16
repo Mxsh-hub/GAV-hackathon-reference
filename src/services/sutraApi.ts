@@ -1,19 +1,89 @@
 import { API_ENV_BASE_URLS, buildEndpointUrl } from './endpoints';
-import { CraftProfile, OrderProposal } from '../types/sutra';
 import {
-  computePricingTiers,
-  evaluateDealerOffer,
+  ClusterAllocation,
+  CraftProfile,
+  NegotiationState,
+  OrderProposal,
+  VisionMode,
+} from '../types/sutra';
+import {
   EvaluatedOfferResult,
   PricingCalculationInput,
   PricingCalculationResult,
 } from '../utils/sutraLogic';
 
-/**
- * Open API client adapter for SUTRA frontend.
- * When Backend / Database / AI-ML developers configure VITE_*_API_URL in .env,
- * requests automatically call their live endpoints. When left unconfigured,
- * deterministic client-side logic runs seamlessly so the frontend stays testable.
- */
+export interface PricingOracleResponse extends PricingCalculationResult {
+  order_id: string;
+  entry_hash: string;
+}
+
+export interface ClusterLedgerSnapshot {
+  cluster_id: string;
+  members: { id: string; name: string; capacity_qty: number }[];
+  order: {
+    order_id: string;
+    quantity: number;
+    unit_price_inr: number;
+    status: string;
+    negotiation_state: NegotiationState | null;
+    leader_decision: 'none' | 'pending' | 'approved' | 'countered';
+    proposal: OrderProposal | null;
+    model_status: 'online' | 'unavailable' | null;
+    model_summary: string | null;
+    allocations: (ClusterAllocation & { memberId: string; capacityQty: number })[];
+  } | null;
+  ledger: { id: number; entry_type: string; entry_hash: string }[];
+}
+
+export interface NegotiationResponse extends EvaluatedOfferResult {
+  order_id: string;
+  entry_hash: string;
+  model_status: 'online' | 'unavailable';
+  model_summary: string;
+}
+
+export interface VisionNormalizationResult {
+  accepted: boolean;
+  mode: VisionMode;
+  status: string;
+  entry_hash: string;
+  raw_url: string;
+  normalized_url: string;
+  width: number;
+  height: number;
+  white_balance_applied: boolean;
+  clahe_applied: boolean;
+  isolation_applied: boolean;
+  clahe_clip_limit?: number;
+  color_temp_shift_k?: number;
+  contrast_gain_pct?: number;
+  foreground_pct?: number;
+  scale_calibration?: string;
+  processing_ms?: number;
+}
+
+export interface VisionAllModesResult {
+  accepted: boolean;
+  status: string;
+  craft_id: string;
+  filename?: string;
+  width: number;
+  height: number;
+  entry_hash: string;
+  results: Record<VisionMode, Omit<VisionNormalizationResult, 'accepted' | 'status' | 'entry_hash'>>;
+}
+
+export interface LeaderDealerChatResponse {
+  accepted: boolean;
+  order_id: string;
+  dealer_name: string;
+  dealer_reply: string;
+  suggested_unit_price: number;
+  suggested_quantity: number;
+  suggested_days: number;
+  entry_hash: string;
+}
+
 async function postIfConfigured<TResponse>(
   baseUrl: string,
   path: string,
@@ -28,6 +98,54 @@ async function postIfConfigured<TResponse>(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        detail = await res.text();
+      } catch {
+        detail = '';
+      }
+      console.error(`[Sutra API] POST ${url} failed: ${res.status} ${res.statusText}${detail ? ` - ${detail}` : ''}`);
+      return null;
+    }
+    return (await res.json()) as TResponse;
+  } catch (error) {
+    console.error(`[Sutra API] POST ${url} failed:`, error);
+    return null;
+  }
+}
+
+async function postFormIfConfigured<TResponse>(
+  baseUrl: string,
+  path: string,
+  form: FormData
+): Promise<TResponse | null> {
+  const url = buildEndpointUrl(baseUrl, path);
+  if (!url) return null;
+  try {
+    const res = await fetch(url, { method: 'POST', body: form });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        detail = await res.text();
+      } catch {
+        detail = '';
+      }
+      console.error(`[Sutra API] POST ${url} failed: ${res.status} ${res.statusText}${detail ? ` - ${detail}` : ''}`);
+      return null;
+    }
+    return (await res.json()) as TResponse;
+  } catch (error) {
+    console.error(`[Sutra API] POST ${url} failed:`, error);
+    return null;
+  }
+}
+
+async function getIfConfigured<TResponse>(baseUrl: string, path: string): Promise<TResponse | null> {
+  const url = buildEndpointUrl(baseUrl, path);
+  if (!url) return null;
+  try {
+    const res = await fetch(url);
     if (!res.ok) return null;
     return (await res.json()) as TResponse;
   } catch {
@@ -35,7 +153,283 @@ async function postIfConfigured<TResponse>(
   }
 }
 
+async function postRequired<TResponse>(
+  path: string,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<TResponse> {
+  const url = buildEndpointUrl(API_ENV_BASE_URLS.backend, path);
+  if (!url) {
+    const error = new Error('VITE_BACKEND_API_URL is not configured');
+    console.error(`[Sutra API] POST ${path} failed:`, error);
+    throw error;
+  }
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!response.ok) {
+      const detail = await response.text();
+      const error = new Error(
+        `${response.status} ${response.statusText}${detail ? ` - ${detail}` : ''}`
+      );
+      console.error(`[Sutra API] POST ${url} failed:`, error);
+      throw error;
+    }
+    return (await response.json()) as TResponse;
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      console.error(`[Sutra API] POST ${url} failed:`, error);
+    }
+    throw error;
+  }
+}
+
+async function getRequired<TResponse>(path: string, signal?: AbortSignal): Promise<TResponse> {
+  const url = buildEndpointUrl(API_ENV_BASE_URLS.backend, path);
+  if (!url) {
+    const error = new Error('VITE_BACKEND_API_URL is not configured');
+    console.error(`[Sutra API] GET ${path} failed:`, error);
+    throw error;
+  }
+  try {
+    const response = await fetch(url, { signal });
+    if (!response.ok) {
+      const detail = await response.text();
+      const error = new Error(
+        `${response.status} ${response.statusText}${detail ? ` - ${detail}` : ''}`
+      );
+      console.error(`[Sutra API] GET ${url} failed:`, error);
+      throw error;
+    }
+    return (await response.json()) as TResponse;
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      console.error(`[Sutra API] GET ${url} failed:`, error);
+    }
+    throw error;
+  }
+}
+
 export const sutraApi = {
+  async getSystemHealth(): Promise<{
+    status: string;
+    database: string;
+    openrouter_configured: boolean;
+    gemini_configured: boolean;
+  } | null> {
+    return getIfConfigured(API_ENV_BASE_URLS.backend, '/health');
+  },
+
+  async normalizeVisionImage(
+    file: File,
+    mode: VisionMode,
+    craftId: string,
+    signal?: AbortSignal,
+    options?: { claheClip?: number; whiteBalance?: boolean }
+  ): Promise<VisionNormalizationResult> {
+    const url = buildEndpointUrl(
+      API_ENV_BASE_URLS.backend,
+      '/api/v1/aiml/vision/calibrate'
+    );
+    if (!url) {
+      const error = new Error('VITE_BACKEND_API_URL is not configured');
+      console.error('[Sutra API] Vision image upload failed:', error);
+      throw error;
+    }
+
+    const form = new FormData();
+    form.set('file', file);
+    form.set('mode', mode);
+    form.set('craftId', craftId);
+    if (options?.claheClip !== undefined) form.set('claheClip', String(options.claheClip));
+    if (options?.whiteBalance !== undefined) form.set('whiteBalance', String(options.whiteBalance));
+
+    try {
+      const response = await fetch(url, { method: 'POST', body: form, signal });
+      if (!response.ok) {
+        const detail = await response.text();
+        console.error(
+          `[Sutra API] POST ${url} failed: ${response.status} ${response.statusText}${detail ? ` - ${detail}` : ''}`
+        );
+        throw new Error(`Image normalization failed (${response.status})`);
+      }
+      return (await response.json()) as VisionNormalizationResult;
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        console.error(`[Sutra API] POST ${url} failed:`, error);
+      }
+      throw error;
+    }
+  },
+
+  async normalizeVisionAllModes(
+    file: File,
+    craftId: string,
+    options?: { claheClip?: number; whiteBalance?: boolean },
+    signal?: AbortSignal
+  ): Promise<VisionAllModesResult> {
+    const url = buildEndpointUrl(
+      API_ENV_BASE_URLS.backend,
+      '/api/v1/aiml/vision/calibrate-all'
+    );
+    if (!url) {
+      throw new Error('VITE_BACKEND_API_URL is not configured');
+    }
+    const form = new FormData();
+    form.set('file', file);
+    form.set('craftId', craftId);
+    if (options?.claheClip !== undefined) form.set('claheClip', String(options.claheClip));
+    if (options?.whiteBalance !== undefined) form.set('whiteBalance', String(options.whiteBalance));
+
+    const response = await fetch(url, { method: 'POST', body: form, signal });
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(`3-mode image normalization failed (${response.status})${detail ? ` - ${detail}` : ''}`);
+    }
+    return (await response.json()) as VisionAllModesResult;
+  },
+
+  async lockPwaOrder(payload: {
+    orderId: string;
+    product: string;
+    quantity: number;
+    unitPricePaise: number;
+    buyerOfferPaise: number;
+    deadlineDays: number;
+    selectedOfferId: 'A' | 'B' | 'C';
+    allocations: { memberId: string; assignedBags: number; clothMeters: number; pieceRatePaise: number }[];
+  }): Promise<{ order_id: string; status: string; entry_hash: string } | null> {
+    return postIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/orders/lock', payload);
+  },
+
+  async reportPwaShortfall(payload: {
+    orderId: string;
+    memberId: string;
+    deliverableBags: number;
+    unusedClothMeters: number;
+    reason: string;
+  }): Promise<{ rescue_id: number; deficit_qty: number; state: string } | null> {
+    return postIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/rescue/report-shortfall', payload);
+  },
+
+  async approvePwaRescue(payload: {
+    orderId: string;
+    rescueId: number;
+    sourceDeliverableBags?: number;
+    peerAllocations?: { memberId: string; extraBags: number; clothMeters: number }[];
+  }): Promise<{ rescue_id: number; state: string; entry_hash?: string } | null> {
+    return postIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/rescue/approve', payload);
+  },
+
+  async submitPwaQaSample(payload: {
+    orderId: string;
+    memberId: string;
+    file: File;
+    locale: string;
+  }): Promise<{
+    qa_id: number;
+    raw_url: string;
+    normalized_url: string;
+    comparison_url: string;
+    similarity_score: number;
+    similarity_pct: number;
+    status: string;
+    feedback: string;
+  } | null> {
+    const form = new FormData();
+    form.set('orderId', payload.orderId);
+    form.set('memberId', payload.memberId);
+    form.set('locale', payload.locale);
+    form.set('file', payload.file);
+    return postFormIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/qa/sample', form);
+  },
+
+  async submitPwaQaVerdict(payload: {
+    orderId: string;
+    memberId: string;
+    verdict: 'APPROVE' | 'REQUEST_REWORK';
+    fixerId?: string;
+    fixerCreditPaise?: number;
+  }): Promise<{ mode: 'live' | 'open-local' }> {
+    const live = await postIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/qa/verdict', payload);
+    return { mode: live ? 'live' : 'open-local' };
+  },
+
+  async submitPwaLedgerExpense(payload: {
+    orderId: string;
+    category: string;
+    vendor?: string;
+    item?: string;
+    amountRupees?: number;
+    expectedNormRupees?: number;
+    file?: File;
+  }): Promise<{
+    entry_id: number;
+    entry_hash: string;
+    vendor: string;
+    item: string;
+    billed_paise: number;
+    expected_norm_paise: number;
+    variance_paise: number;
+    variance_pct: number;
+    variance_status: 'OK' | 'VARIANCE_REVIEW';
+    raw_url: string | null;
+    normalized_url: string | null;
+  } | null> {
+    if (payload.file) {
+      const form = new FormData();
+      form.set('orderId', payload.orderId);
+      form.set('category', payload.category);
+      if (payload.vendor) form.set('vendor', payload.vendor);
+      if (payload.item) form.set('item', payload.item);
+      if (payload.amountRupees !== undefined) form.set('amountRupees', String(payload.amountRupees));
+      if (payload.expectedNormRupees !== undefined) {
+        form.set('expectedNormRupees', String(payload.expectedNormRupees));
+      }
+      form.set('file', payload.file);
+      return postFormIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/ledger/expense', form);
+    }
+    return postIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/ledger/expense', payload);
+  },
+
+  async appendPwaLedgerEntry(payload: {
+    orderId: string;
+    parentEntryId?: number;
+    entryType: 'MATERIAL_EXPENSE' | 'ADJUSTMENT';
+    amountPaise: number;
+    description: string;
+    voiceTranscript?: string;
+  }): Promise<{ mode: 'live' | 'open-local' }> {
+    const live = await postIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/ledger/entry', payload);
+    return { mode: live ? 'live' : 'open-local' };
+  },
+
+  async classifyPwaVoice(payload: { text: string }): Promise<{
+    language: 'Hindi' | 'English' | 'Kannada';
+    locale: 'hi-IN' | 'en-IN' | 'kn-IN';
+  } | null> {
+    return postIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/voice/classify', payload);
+  },
+
+  async transcribePwaAudio(
+    file: File,
+    hintLanguage?: 'Hindi' | 'English' | 'Kannada'
+  ): Promise<{
+    transcript: string;
+    language: 'Hindi' | 'English' | 'Kannada';
+    locale: 'hi-IN' | 'en-IN' | 'kn-IN';
+    audio_url?: string;
+  } | null> {
+    const form = new FormData();
+    form.set('file', file);
+    if (hintLanguage) form.set('hintLanguage', hintLanguage);
+    return postFormIfConfigured(API_ENV_BASE_URLS.backend, '/api/v1/pwa/voice/transcribe', form);
+  },
+
   async notifyMemberInbound(payload: {
     craftId: string;
     senderPhone: string;
@@ -50,58 +444,105 @@ export const sutraApi = {
     return { mode: live ? 'live' : 'open-local' };
   },
 
+  async sendLeaderDealerChat(payload: {
+    craftId: string;
+    orderId: string;
+    dealerName: string;
+    leaderName: string;
+    craftName: string;
+    unitLabel: string;
+    text: string;
+    lockedFloor: number;
+    recommendedWholesale: number;
+    quantity: number;
+    deadlineDays: number;
+    advancePercent: number;
+  }): Promise<LeaderDealerChatResponse | null> {
+    return postIfConfigured(
+      API_ENV_BASE_URLS.backend,
+      '/api/v1/whatsapp/leader/dealer-chat',
+      payload
+    );
+  },
+
   async evaluateDealerNegotiation(params: {
     craft: CraftProfile;
     text: string;
     floor: number;
     wholesale: number;
     currentProposal: OrderProposal;
+    orderId: string;
+    pricingInputs: PricingCalculationInput;
     preset?: 'lowball' | 'realistic' | 'custom-dye';
-  }): Promise<EvaluatedOfferResult> {
-    const live = await postIfConfigured<EvaluatedOfferResult>(
-      API_ENV_BASE_URLS.aiml,
+  }): Promise<NegotiationResponse> {
+    return postRequired<NegotiationResponse>(
       '/api/v1/aiml/negotiator/evaluate',
       {
         craftId: params.craft.id,
+        orderId: params.orderId,
         offerText: params.text,
         lockedFloor: params.floor,
         recommendedWholesale: params.wholesale,
+        advancePercent: params.craft.swarm.advanceRequiredPercent,
+        makerProceedsShare: params.craft.makerProceedsShare,
+        defaultOrderQty: params.craft.defaultOrderQty,
+        realisticQuantity: params.craft.id === 'channapatna-toys' ? 45 : 20,
+        currentQuantity: params.currentProposal.quantity,
+        currentDeadlineDays: params.currentProposal.deadlineDays,
+        pricingInputs: params.pricingInputs,
+        preset: params.preset,
       }
     );
-    if (live) return live;
-    return evaluateDealerOffer(params);
   },
 
   async submitLeaderDecision(payload: {
+    orderId: string;
     craftId: string;
-    decision: 'APPROVE' | 'COUNTER';
+    decision: 'REQUEST_APPROVAL' | 'APPROVE' | 'COUNTER';
     unitPrice: number;
     quantity: number;
-  }): Promise<{ mode: 'live' | 'open-local' }> {
-    const live = await postIfConfigured(
-      API_ENV_BASE_URLS.backend,
+    varianceAccepted?: boolean;
+  }): Promise<{
+    accepted: boolean;
+    order_id: string;
+    status: string;
+    decision: string;
+    entry_hash: string;
+  }> {
+    return postRequired(
       '/api/v1/whatsapp/leader/decision',
       payload
     );
-    return { mode: live ? 'live' : 'open-local' };
   },
 
-  async runPricingOracle(input: PricingCalculationInput): Promise<PricingCalculationResult> {
-    const live = await postIfConfigured<PricingCalculationResult>(
-      API_ENV_BASE_URLS.aiml,
+  async runPricingOracle(
+    input: PricingCalculationInput & { orderId: string; craftId: string },
+    signal?: AbortSignal
+  ): Promise<PricingOracleResponse> {
+    return postRequired<PricingOracleResponse>(
       '/api/v1/aiml/pricing/oracle',
-      input
+      input,
+      signal
     );
-    if (live) return live;
-    return computePricingTiers(input);
+  },
+
+  async getClusterLedger(clusterId: string, signal?: AbortSignal): Promise<ClusterLedgerSnapshot> {
+    return getRequired<ClusterLedgerSnapshot>(
+      `/api/v1/db/shg/${encodeURIComponent(clusterId)}/ledger`,
+      signal
+    );
   },
 
   async generateOndcCatalog(payload: {
     itemId: string;
     fairPriceFloorInr: number;
+    availableQty?: number;
+    availableWomen?: number;
+    memberCapacities?: unknown[];
+    catalogItems?: unknown[];
   }): Promise<{ mode: 'live' | 'open-local' }> {
     const live = await postIfConfigured(
-      API_ENV_BASE_URLS.aiml,
+      API_ENV_BASE_URLS.backend,
       '/api/v1/ondc/catalog/generate',
       payload
     );
@@ -113,6 +554,9 @@ export const sutraApi = {
     quantity: number;
     lockedUnitPrice: number;
     triggerClusterSwarm: boolean;
+    availableWomen?: number;
+    memberCapacities?: unknown[];
+    catalogItems?: unknown[];
   }): Promise<{ mode: 'live' | 'open-local' }> {
     const live = await postIfConfigured(
       API_ENV_BASE_URLS.backend,
@@ -125,10 +569,11 @@ export const sutraApi = {
   async dispatchWhatsappWebhook(payload: {
     senderRole: 'buyer' | 'member' | 'leader';
     memberId?: string;
+    orderId?: string;
     eventType: string;
     text: string;
   }): Promise<{ mode: 'live' | 'open-local' }> {
-    const base = API_ENV_BASE_URLS.whatsappWebhook || API_ENV_BASE_URLS.backend;
+    const base = API_ENV_BASE_URLS.backend;
     const live = await postIfConfigured(base, '/webhooks/whatsapp', payload);
     return { mode: live ? 'live' : 'open-local' };
   },
@@ -137,11 +582,16 @@ export const sutraApi = {
     memberId: string;
     digit: '1' | '2' | '3';
     orderId: string;
+    voiceNoteUrl?: string;
   }): Promise<{ mode: 'live' | 'open-local' }> {
+    const body =
+      payload.digit === '2' && !payload.voiceNoteUrl
+        ? { ...payload, voice_note_url: '/uploads/voice/ivr-dispute.ogg' }
+        : payload;
     const live = await postIfConfigured(
       API_ENV_BASE_URLS.backend,
       '/webhooks/ivr-dtmf',
-      payload
+      body
     );
     return { mode: live ? 'live' : 'open-local' };
   },

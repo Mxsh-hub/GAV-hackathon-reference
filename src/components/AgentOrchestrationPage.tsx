@@ -1,7 +1,23 @@
-import React from 'react';
-import { ArrowRight, Check, Lock, SlidersHorizontal } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ImagePlus,
+  LoaderCircle,
+  Lock,
+  SlidersHorizontal,
+  Upload,
+} from 'lucide-react';
 import { useSutra } from '../context/SutraContext';
 import { AgentStage, NegotiationState, VisionMode } from '../types/sutra';
+import {
+  ClusterLedgerSnapshot,
+  PricingOracleResponse,
+  sutraApi,
+  VisionNormalizationResult,
+} from '../services/sutraApi';
 
 const NEGOTIATION_STEPS: { id: NegotiationState; label: string }[] = [
   { id: 'IDLE', label: 'Awaiting Dealer Offer' },
@@ -43,18 +59,200 @@ export const AgentOrchestrationPage: React.FC = () => {
     computedRetail,
     masterLaborTotal,
     negotiationState,
+    leaderDecision,
+    agentActionError,
+    isEvaluatingOffer,
+    modelReview,
     proposal,
     sendDealerMessage,
     dispatchTermsToLeader,
     setPage,
   } = useSutra();
+  const [uploadedImage, setUploadedImage] = useState<File | null>(null);
+  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
+  const [normalization, setNormalization] = useState<VisionNormalizationResult | null>(null);
+  const [normalizing, setNormalizing] = useState(false);
+  const [normalizationError, setNormalizationError] = useState<string | null>(null);
+  const [pricingResult, setPricingResult] = useState<PricingOracleResponse | null>(null);
+  const [pricingStatus, setPricingStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [pricingError, setPricingError] = useState<string | null>(null);
+  const [clusterSnapshot, setClusterSnapshot] = useState<ClusterLedgerSnapshot | null>(null);
+  const [clusterStatus, setClusterStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [clusterError, setClusterError] = useState<string | null>(null);
+  const requestId = useRef(0);
+  const modeRequestId = useRef(0);
+  const requestController = useRef<AbortController | null>(null);
+  const sampleFiles = useRef(new Map<string, File>());
+
+  useEffect(() => {
+    return () => {
+      if (uploadedImageUrl) URL.revokeObjectURL(uploadedImageUrl);
+    };
+  }, [uploadedImageUrl]);
+
+  useEffect(() => {
+    return () => requestController.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    let controller: AbortController | null = null;
+    const timer = window.setTimeout(() => {
+      controller = new AbortController();
+      setPricingStatus('saving');
+      setPricingError(null);
+      void sutraApi
+        .runPricingOracle(
+          {
+            orderId: `agent-${activeCraft.id}`,
+            craftId: activeCraft.id,
+            rawMaterialCost,
+            masterDays,
+            dailyFairWage,
+            hiddenHouseholdLabor: activeCraft.pricing.hiddenHouseholdLabor,
+            includeHiddenLabor,
+            wholesaleMarginSpread:
+              activeCraft.pricing.recommendedWholesale - activeCraft.pricing.walkAwayFloor,
+            retailToWholesaleRatio:
+              activeCraft.pricing.recommendedRetail / activeCraft.pricing.recommendedWholesale,
+          },
+          controller.signal
+        )
+        .then((result) => {
+          setPricingResult(result);
+          setPricingStatus('saved');
+        })
+        .catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+          setPricingStatus('error');
+          setPricingError(error instanceof Error ? error.message : 'Unable to save pricing inputs.');
+        });
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [
+    activeCraft,
+    dailyFairWage,
+    includeHiddenLabor,
+    masterDays,
+    rawMaterialCost,
+  ]);
+
+  useEffect(() => {
+    if (activeAgentStage !== 'swarm') return;
+    const controller = new AbortController();
+    setClusterStatus('loading');
+    setClusterError(null);
+    void sutraApi
+      .getClusterLedger(`agent-${activeCraft.id}`, controller.signal)
+      .then((snapshot) => {
+        setClusterSnapshot(snapshot);
+        setClusterStatus('loaded');
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setClusterStatus('error');
+        setClusterError(error instanceof Error ? error.message : 'Unable to load persisted cluster data.');
+      });
+    return () => controller.abort();
+  }, [activeAgentStage, activeCraft.id, leaderDecision, negotiationState, proposal.quantity]);
+
+  const normalizeImage = async (file: File, mode: VisionMode) => {
+    requestController.current?.abort();
+    const controller = new AbortController();
+    requestController.current = controller;
+    const currentRequestId = ++requestId.current;
+    setNormalizing(true);
+    setNormalizationError(null);
+    setNormalization(null);
+
+    try {
+      const result = await sutraApi.normalizeVisionImage(
+        file,
+        mode,
+        activeCraft.id,
+        controller.signal
+      );
+      if (currentRequestId === requestId.current) setNormalization(result);
+    } catch (error) {
+      if (
+        currentRequestId === requestId.current &&
+        !(error instanceof DOMException && error.name === 'AbortError')
+      ) {
+        setNormalizationError(
+          error instanceof Error ? error.message : 'Unable to normalize this image.'
+        );
+      }
+    } finally {
+      if (currentRequestId === requestId.current) setNormalizing(false);
+    }
+  };
+
+  const normalizeCurrentImage = async (mode: VisionMode) => {
+    const currentModeRequest = ++modeRequestId.current;
+    requestController.current?.abort();
+    requestId.current += 1;
+    setNormalizing(true);
+    setNormalization(null);
+    setNormalizationError(null);
+    if (uploadedImage) {
+      await normalizeImage(uploadedImage, mode);
+      return;
+    }
+
+    try {
+      let sampleFile = sampleFiles.current.get(activeCraft.id);
+      if (!sampleFile) {
+        const response = await fetch(activeCraft.workshopImageUrl);
+        if (!response.ok) throw new Error(`Unable to load sample image (${response.status})`);
+        const blob = await response.blob();
+        const extension = blob.type.split('/')[1] || 'jpg';
+        sampleFile = new File([blob], `${activeCraft.id}-sample.${extension}`, {
+          type: blob.type || 'image/jpeg',
+        });
+        sampleFiles.current.set(activeCraft.id, sampleFile);
+      }
+      if (currentModeRequest === modeRequestId.current) {
+        await normalizeImage(sampleFile, mode);
+      }
+    } catch (error) {
+      if (currentModeRequest === modeRequestId.current) {
+        console.error('[Sutra Vision] Unable to normalize the sample image:', error);
+        setNormalizationError(
+          error instanceof Error ? error.message : 'Unable to load the sample image.'
+        );
+        setNormalizing(false);
+      }
+    }
+  };
+
+  const selectImage = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setNormalizationError('Choose an image file to continue.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setNormalizationError('Image must be 10 MB or smaller.');
+      return;
+    }
+    modeRequestId.current += 1;
+    requestController.current?.abort();
+    setUploadedImage(file);
+    setUploadedImageUrl(URL.createObjectURL(file));
+    setNormalization(null);
+    void normalizeImage(file, visionMode);
+  };
 
   const stages: { id: AgentStage; num: string; title: string; summary: string }[] = [
     {
       id: 'vision',
       num: '01',
       title: 'Vision & GI',
-      summary: `${activeCraft.vision.scaleFactor} · 0% AI edits`,
+      summary: normalization ? '518 × 518 · 0% generative edits' : 'Upload an image to begin',
     },
     {
       id: 'pricing',
@@ -72,7 +270,9 @@ export const AgentOrchestrationPage: React.FC = () => {
       id: 'swarm',
       num: '04',
       title: 'Cluster Swarm',
-      summary: `${proposal.clusterSplit.length} SHG household${proposal.clusterSplit.length > 1 ? 's' : ''}`,
+      summary: clusterSnapshot
+        ? `${clusterSnapshot.order?.allocations.length ?? 0} persisted SHG household${clusterSnapshot.order?.allocations.length === 1 ? '' : 's'}`
+        : 'Open stage to load persisted cluster data',
     },
   ];
 
@@ -89,8 +289,13 @@ export const AgentOrchestrationPage: React.FC = () => {
   );
 
   const activeNegIdx = NEGOTIATION_STEPS.findIndex((s) => s.id === negotiationState);
-  const showOpenCvBox = visionMode === 'opencv' || (visionMode !== 'raw' && compareSlider <= 55);
-  const showSam2 = visionMode === 'sam2';
+  const rawImageUrl = uploadedImageUrl || activeCraft.workshopImageUrl;
+  const normalizedImageUrl = normalization?.normalized_url || rawImageUrl;
+  const persistedAllocations = clusterSnapshot?.order?.allocations ?? [];
+  const persistedQuantity = clusterSnapshot?.order?.quantity ?? proposal.quantity;
+  const memberCapacity = clusterSnapshot?.members.length
+    ? Math.max(...clusterSnapshot.members.map((member) => member.capacity_qty))
+    : activeCraft.swarm.singleMemberWeeklyCapacity;
 
   // Cluster SVG coordinates
   const hubX = 180;
@@ -179,20 +384,23 @@ export const AgentOrchestrationPage: React.FC = () => {
             <div className="lg:col-span-7 p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="font-display text-lg font-semibold text-[#17191C]">
-                  01. Pixel-Locked Calibration
+                  01. Product Image Normalization
                 </h2>
                 <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#F7F6F2] border border-[#E2DFD7]">
                   {(
                     [
-                      { id: 'raw', label: 'Raw' },
-                      { id: 'opencv', label: 'OpenCV ₹100' },
-                      { id: 'sam2', label: 'SAM-2 Lock' },
+                      { id: 'raw', label: 'Original' },
+                      { id: 'opencv', label: 'OpenCV Contrast' },
+                      { id: 'isolate', label: 'OpenCV Isolation' },
                     ] as { id: VisionMode; label: string }[]
                   ).map((mode) => (
                     <button
                       key={mode.id}
                       type="button"
-                      onClick={() => setVisionMode(mode.id)}
+                      onClick={() => {
+                        setVisionMode(mode.id);
+                        void normalizeCurrentImage(mode.id);
+                      }}
                       className={`px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
                         visionMode === mode.id
                           ? 'bg-[#1E3A5F] text-white'
@@ -206,89 +414,25 @@ export const AgentOrchestrationPage: React.FC = () => {
               </div>
 
               <div className="relative aspect-[4/3] w-full rounded-lg overflow-hidden bg-[#EFECE6] select-none">
-                {/* Raw Layer */}
                 <img
-                  src={activeCraft.workshopImageUrl}
-                  alt={`${activeCraft.craftName} raw frame`}
+                  src={rawImageUrl}
+                  alt={uploadedImage ? `Uploaded ${uploadedImage.name}` : `${activeCraft.craftName} sample`}
                   referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover"
-                  style={{ filter: 'brightness(0.88) contrast(0.95) sepia(0.24)' }}
+                  className="absolute inset-0 w-full h-full object-contain"
                 />
 
-                {/* Calibrated / Isolated Layer (right side of split) */}
                 <div
                   className="absolute inset-0 overflow-hidden"
                   style={{ clipPath: `inset(0 0 0 ${Math.max(0, compareSlider)}%)` }}
                 >
-                  {showSam2 ? (
-                    <div className="relative w-full h-full bg-[#EFECE6]">
-                      <img
-                        src={activeCraft.workshopImageUrl}
-                        alt="Dimmed background"
-                        referrerPolicy="no-referrer"
-                        className="absolute inset-0 w-full h-full object-cover opacity-20 grayscale blur-[2px]"
-                      />
-                      <img
-                        src={activeCraft.workshopImageUrl}
-                        alt={`${activeCraft.craftName} SAM-2 isolated craft`}
-                        referrerPolicy="no-referrer"
-                        className="absolute inset-0 w-full h-full object-cover"
-                        style={{
-                          clipPath: activeCraft.sam2Polygon,
-                          filter: 'brightness(1.04) contrast(1.05) saturate(1.06)',
-                        }}
-                      />
-                      <svg
-                        viewBox="0 0 100 100"
-                        preserveAspectRatio="none"
-                        className="absolute inset-0 w-full h-full pointer-events-none"
-                      >
-                        <polygon
-                          points={activeCraft.sam2Polygon
-                            .replace('polygon(', '')
-                            .replace(')', '')
-                            .replace(/%/g, '')}
-                          fill="none"
-                          stroke="#15803D"
-                          strokeWidth="0.65"
-                          strokeDasharray="1.8 1.2"
-                        />
-                      </svg>
-                    </div>
-                  ) : (
-                    <img
-                      src={activeCraft.workshopImageUrl}
-                      alt={`${activeCraft.craftName} calibrated frame`}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                      style={{
-                        filter:
-                          visionMode === 'raw'
-                            ? 'brightness(0.88) contrast(0.95) sepia(0.24)'
-                            : 'brightness(1.05) contrast(1.06) saturate(1.06)',
-                      }}
-                    />
-                  )}
-
-                  {showOpenCvBox && !showSam2 && (
-                    <div
-                      className="absolute border-2 border-[#15803D] bg-[#15803D]/12 rounded-xs pointer-events-none"
-                      style={{
-                        left: `${activeCraft.noteBox.left}%`,
-                        top: `${activeCraft.noteBox.top}%`,
-                        width: `${activeCraft.noteBox.width}%`,
-                        height: `${activeCraft.noteBox.height}%`,
-                        transform: `rotate(${activeCraft.noteBox.rotateDeg}deg)`,
-                      }}
-                    >
-                      <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded-xs bg-[#15803D] text-white text-[9px] font-mono-tabular whitespace-nowrap">
-                        ₹100 · 66×142mm
-                      </span>
-                    </div>
-                  )}
+                  <img
+                    src={normalizedImageUrl}
+                    alt={`${visionMode} image result`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain"
+                  />
                 </div>
 
-                {/* Split Line */}
                 <div
                   className="absolute inset-y-0 w-0.5 bg-[#1E3A5F] pointer-events-none"
                   style={{ left: `${compareSlider}%` }}
@@ -298,6 +442,61 @@ export const AgentOrchestrationPage: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#1E3A5F] hover:bg-[#152B47] text-white text-xs font-semibold cursor-pointer transition-colors">
+                  <ImagePlus className="w-4 h-4" />
+                  {uploadedImage ? 'Replace image' : 'Upload image'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={selectImage}
+                    className="sr-only"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void normalizeCurrentImage(visionMode)}
+                  disabled={normalizing}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#F7F6F2] hover:bg-[#EFECE6] border border-[#E2DFD7] text-[#17191C] text-xs font-semibold disabled:opacity-50 cursor-pointer transition-colors"
+                >
+                  {normalizing ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  {uploadedImage ? 'Run again' : 'Normalize sample'}
+                </button>
+                <span className="text-xs text-[#5C6066]">
+                  {uploadedImage
+                    ? `${uploadedImage.name} · ${(uploadedImage.size / 1024 / 1024).toFixed(2)} MB`
+                    : 'Upload PNG, JPEG, or WebP (max 10 MB)'}
+                </span>
+              </div>
+
+              {normalizing && (
+                <div className="flex items-center gap-2 text-xs text-[#1E3A5F]" role="status">
+                  <LoaderCircle className="w-4 h-4 animate-spin" />
+                  Uploading and processing with {visionMode === 'isolate' ? 'foreground isolation' : visionMode === 'opencv' ? 'OpenCV' : 'original mode'}…
+                </div>
+              )}
+              {normalizationError && (
+                <div className="flex items-center gap-2 text-xs text-[#B91C1C]" role="alert">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  {normalizationError}
+                </div>
+              )}
+              {normalization && (
+                <div className="flex items-start gap-2 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] p-3 text-xs text-[#166534]">
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="font-semibold">
+                      Backend result · {normalization.width} × {normalization.height}px source
+                    </p>
+                    <p className="mt-0.5">
+                      {normalization.clahe_applied ? 'Local contrast enhanced with CLAHE. ' : 'Contrast left unchanged. '}
+                      {normalization.white_balance_applied ? 'Color balance adjusted.' : 'Original colors preserved.'}
+                      {normalization.isolation_applied ? ' Foreground isolated with OpenCV GrabCut.' : ''}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center gap-3">
                 <label
@@ -321,27 +520,33 @@ export const AgentOrchestrationPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Right: Key Specs & GI Provenance */}
+            {/* Right: Processing Output & GI Provenance */}
             <div className="lg:col-span-5 p-6 space-y-6">
               <div>
-                <h3 className="text-sm font-semibold text-[#17191C]">Calibration Output</h3>
+                <h3 className="text-sm font-semibold text-[#17191C]">Image Processing Output</h3>
                 <dl className="mt-3 divide-y divide-[#E2DFD7] text-sm">
                   <div className="py-2.5 flex justify-between gap-4">
-                    <dt className="text-[#5C6066]">Scale Reference</dt>
+                    <dt className="text-[#5C6066]">Source Dimensions</dt>
                     <dd className="font-mono-tabular font-medium text-[#17191C]">
-                      {activeCraft.vision.scaleFactor}
+                      {normalization ? `${normalization.width} × ${normalization.height}px` : 'Awaiting upload'}
                     </dd>
                   </div>
                   <div className="py-2.5 flex justify-between gap-4">
-                    <dt className="text-[#5C6066]">Measured Size</dt>
+                    <dt className="text-[#5C6066]">Normalized Canvas</dt>
                     <dd className="font-mono-tabular font-medium text-[#17191C]">
-                      {activeCraft.vision.dimensions}
+                      {normalization ? '518 × 518px' : '—'}
                     </dd>
                   </div>
                   <div className="py-2.5 flex justify-between gap-4">
-                    <dt className="text-[#5C6066]">White Balance</dt>
+                    <dt className="text-[#5C6066]">Local Contrast</dt>
                     <dd className="font-mono-tabular text-[#17191C]">
-                      {activeCraft.vision.whiteBalanceShift}
+                      {normalization?.clahe_applied ? 'CLAHE' : normalization ? 'Unchanged' : '—'}
+                    </dd>
+                  </div>
+                  <div className="py-2.5 flex justify-between gap-4">
+                    <dt className="text-[#5C6066]">Foreground Isolation</dt>
+                    <dd className="font-mono-tabular text-[#17191C]">
+                      {normalization?.isolation_applied ? 'OpenCV GrabCut' : normalization ? 'Not run' : '—'}
                     </dd>
                   </div>
                   <div className="py-2.5 flex justify-between gap-4">
@@ -386,6 +591,21 @@ export const AgentOrchestrationPage: React.FC = () => {
                 <span className="font-mono-tabular text-sm font-semibold text-[#1E3A5F]">
                   Floor ₹{computedFloor.toLocaleString('en-IN')}
                 </span>
+              </div>
+              <div className="rounded-lg border border-[#E2DFD7] bg-[#F7F6F2] px-3 py-2 text-xs">
+                {pricingStatus === 'saving' && (
+                  <span className="text-[#1E3A5F]" role="status">Saving calculation to PostgreSQL…</span>
+                )}
+                {pricingStatus === 'saved' && pricingResult && (
+                  <span className="text-[#166534]" role="status">
+                    Persisted oracle · floor ₹{pricingResult.floor.toLocaleString('en-IN')} · wholesale ₹{pricingResult.wholesale.toLocaleString('en-IN')} · retail ₹{pricingResult.retail.toLocaleString('en-IN')}
+                  </span>
+                )}
+                {pricingStatus === 'error' && (
+                  <span className="text-[#B91C1C]" role="alert">
+                    Price Oracle unavailable: {pricingError}
+                  </span>
+                )}
               </div>
 
               <div className="space-y-4">
@@ -586,8 +806,9 @@ export const AgentOrchestrationPage: React.FC = () => {
                 <h2 className="font-display text-lg font-semibold text-[#17191C]">
                   03. Negotiation State
                 </h2>
-                <span className="text-xs font-mono-tabular text-[#1E3A5F]">
-                  {negotiationState}
+                <span className="inline-flex items-center gap-1.5 text-xs font-mono-tabular text-[#1E3A5F]">
+                  {isEvaluatingOffer && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                  {isEvaluatingOffer ? 'Evaluating offer…' : negotiationState}
                 </span>
               </div>
 
@@ -664,23 +885,44 @@ export const AgentOrchestrationPage: React.FC = () => {
                 </dl>
               </div>
 
+              {modelReview && (
+                <div className={`rounded-lg border p-3 text-xs ${
+                  modelReview.status === 'online'
+                    ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                    : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                }`}>
+                  <p className="font-semibold">
+                    Offer review model · {modelReview.status === 'online' ? 'Connected' : 'Unavailable'}
+                  </p>
+                  <p className="mt-1">{modelReview.summary}</p>
+                </div>
+              )}
+              {agentActionError && (
+                <div className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#B91C1C]" role="alert">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{agentActionError}</span>
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-2.5 pt-2">
                 <button
                   type="button"
+                  disabled={isEvaluatingOffer}
                   onClick={() =>
                     sendDealerMessage(
                       `Offer ₹${activeCraft.pricing.localTraderOffer} for ${activeCraft.defaultOrderQty} units in 10 days, no advance.`,
                       'lowball'
                     )
                   }
-                  className="px-4 py-2 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] text-[#B91C1C] text-xs font-semibold cursor-pointer transition-colors"
+                  className="px-4 py-2 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] text-[#B91C1C] text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
                 >
-                  Test Lowball Block
+                  {isEvaluatingOffer ? 'Evaluating…' : 'Test Lowball Block'}
                 </button>
                 <button
                   type="button"
                   onClick={dispatchTermsToLeader}
-                  className="px-4 py-2 rounded-lg bg-[#1E3A5F] hover:bg-[#152B47] text-white text-xs font-semibold cursor-pointer transition-colors"
+                  disabled={negotiationState !== 'SWARM_QUOTED'}
+                  className="px-4 py-2 rounded-lg bg-[#1E3A5F] hover:bg-[#152B47] text-white text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
                 >
                   Dispatch to SHG Leader
                 </button>
@@ -707,7 +949,16 @@ export const AgentOrchestrationPage: React.FC = () => {
                   04. SHG Cluster Split
                 </h2>
                 <p className="mt-1 text-xs text-[#5C6066]">
-                  Single household capacity is {activeCraft.swarm.singleMemberWeeklyCapacity} pcs/week. Bulk orders automatically pool neighboring SHG homes into one pickup.
+                  Active household capacity is up to {memberCapacity} pcs/week. Bulk orders automatically pool neighboring SHG homes into one pickup.
+                </p>
+                <p className="mt-2 text-xs text-[#5C6066]" role="status">
+                  {clusterStatus === 'loading'
+                    ? 'Loading persisted order, member capacity, and ledger…'
+                    : clusterStatus === 'loaded'
+                    ? `${clusterSnapshot?.members.length ?? 0} active members · ${clusterSnapshot?.ledger.length ?? 0} ledger entries`
+                    : clusterStatus === 'error'
+                    ? `Cluster data unavailable: ${clusterError}`
+                    : 'Cluster data has not been loaded.'}
                 </p>
               </div>
 
@@ -715,7 +966,7 @@ export const AgentOrchestrationPage: React.FC = () => {
                 viewBox="0 0 360 230"
                 className="w-full h-56"
                 role="img"
-                aria-label="SHG household cluster distribution map"
+                aria-label="Persisted SHG household cluster distribution map"
               >
                 <circle
                   cx={hubX}
@@ -726,11 +977,11 @@ export const AgentOrchestrationPage: React.FC = () => {
                   strokeDasharray="4 4"
                 />
 
-                {proposal.clusterSplit.map((alloc, i) => {
+                {persistedAllocations.map((alloc, i) => {
                   const angle =
-                    proposal.clusterSplit.length === 1
+                    persistedAllocations.length === 1
                       ? -Math.PI / 2
-                      : -Math.PI / 2 + (i * 2 * Math.PI) / proposal.clusterSplit.length;
+                      : -Math.PI / 2 + (i * 2 * Math.PI) / persistedAllocations.length;
                   const nx = hubX + Math.cos(angle) * radius;
                   const ny = hubY + Math.sin(angle) * radius;
                   const stroke = alloc.isPrimary ? '#1E3A5F' : '#15803D';
@@ -782,7 +1033,7 @@ export const AgentOrchestrationPage: React.FC = () => {
                   fontWeight="600"
                   fontFamily="IBM Plex Mono, monospace"
                 >
-                  {proposal.quantity} PCS
+                  {persistedQuantity} PCS
                 </text>
                 <text
                   x={hubX}
@@ -818,7 +1069,7 @@ export const AgentOrchestrationPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E2DFD7]">
-                    {proposal.clusterSplit.map((row) => (
+                    {persistedAllocations.map((row) => (
                       <tr key={row.makerQrId} className="hover:bg-[#F7F6F2]">
                         <td className="py-2.5 pr-3">
                           <div className="font-medium text-[#17191C]">{row.householdName}</div>
@@ -835,6 +1086,15 @@ export const AgentOrchestrationPage: React.FC = () => {
                         </td>
                       </tr>
                     ))}
+                    {persistedAllocations.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="py-6 text-center text-[#5C6066]">
+                          {clusterStatus === 'loaded'
+                            ? 'No persisted swarm proposal for this craft yet. Evaluate a dealer offer to create one.'
+                            : 'Waiting for the backend cluster snapshot.'}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>

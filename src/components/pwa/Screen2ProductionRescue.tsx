@@ -204,9 +204,9 @@ export const Screen2ProductionRescue: React.FC = () => {
                 <p className="text-[11px] text-[#17191C] leading-snug">
                   Collect <strong>{rescuePlan.unusedClothMeters}m unused cloth</strong> from{' '}
                   {rescuePlan.sourceMemberName} → Transfer{' '}
-                  <strong>{rescuePlan.handoffToKavyaMeters}m to Kavya</strong> (+
+                  <strong>{rescuePlan.handoffToKavyaMeters}m to {rescuePlan.peerMemberNames[0]}</strong> (+
                   {rescuePlan.kavyaExtraBags} bags) &amp;{' '}
-                  <strong>2.8m overflow + 4.0m standby (6.8m) to Meena</strong> (+
+                  <strong>{rescuePlan.handoffToMeenaMeters}m to {rescuePlan.peerMemberNames[1]}</strong> (+
                   {rescuePlan.meenaOverflowBags + rescuePlan.meenaBaseExtraBags} bags).
                 </p>
               </div>
@@ -250,7 +250,9 @@ export const Screen2ProductionRescue: React.FC = () => {
           {rescueStage === 'APPLIED' && (
             <div className="rounded-lg bg-[#DCFCE7] border border-[#86EFAC] px-3 py-2 text-xs font-semibold text-[#15803D] flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Rescue Plan applied across Sunita, Kavya &amp; Meena. Total stays 500 bags!</span>
+              <span>
+                Rescue Plan applied across {rescuePlan.sourceMemberName}, {rescuePlan.peerMemberNames[0]} &amp; {rescuePlan.peerMemberNames[1]}.
+              </span>
             </div>
           )}
         </section>

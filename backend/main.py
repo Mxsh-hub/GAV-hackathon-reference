@@ -8,7 +8,7 @@ from sqlalchemy import text
 from backend.config import settings
 from backend.database import get_engine
 from backend.models import Base,LEDGER_TRIGGER_DDL
-from backend.routers import orders,rescue,qa,ledger,payouts,webhooks,demo
+from backend.routers import orders,rescue,qa,ledger,payouts,webhooks,demo,compatibility
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
@@ -25,7 +25,7 @@ app=FastAPI(title='SAKHIFLOW API',version='1.0.0',lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=settings.allowed_origins,allow_credentials=True,allow_methods=['GET','POST','PUT','PATCH','DELETE','OPTIONS'],allow_headers=['*'])
 Path(settings.UPLOAD_DIR).mkdir(parents=True,exist_ok=True)
 app.mount('/uploads',StaticFiles(directory=settings.UPLOAD_DIR),name='uploads')
-for r in (orders.router,rescue.router,qa.router,ledger.router,payouts.router,webhooks.router,webhooks.speaker_router,demo.router): app.include_router(r)
+for r in (orders.router,rescue.router,qa.router,ledger.router,payouts.router,webhooks.router,webhooks.speaker_router,demo.router,compatibility.router): app.include_router(r)
 @app.get('/health')
 async def health():
     try:

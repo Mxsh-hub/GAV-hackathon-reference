@@ -37,10 +37,11 @@ def test_llm_exact_trained_tools_are_loaded():
     expected={'calculate_true_cost','report_member_delay','find_available_peers','send_peer_whatsapp_offer','record_peer_acceptance','submit_first_two_sample','log_rework_split','audit_bom_expense','initiate_voice_payout_quorum','record_quorum_vote'}
     assert {t['function']['name'] for t in TOOLS}==expected
     assert 'Never do arithmetic' in SYSTEM_PROMPT
-def test_image_normalization_is_dinov2_sized():
+def test_image_normalization_preserves_aspect_on_fixed_canvas():
     pytest.importorskip('cv2')
     from backend.services.image_normalizer import normalize_product_photo
     buf=io.BytesIO(); Image.new('RGB',(240,180),(210,190,170)).save(buf,format='JPEG')
     result=normalize_product_photo(buf.getvalue())
     assert result['image'].size==(518,518)
-    assert result['white_balance_applied'] and result['clahe_applied']
+    assert not result['white_balance_applied'] and result['clahe_applied']
+    assert result['image'].getpixel((259, 10))==(128,128,128)

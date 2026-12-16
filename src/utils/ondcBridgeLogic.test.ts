@@ -6,7 +6,7 @@ import {
   computeFairPriceFloor,
   evaluateCapacityAndSwarm,
   GOLDEN_SAMPLE_BAG_COST,
-} from './ondcBridgeLogic';
+} from './ondcBridgeLogic.ts';
 
 test('computeFairPriceFloor computes ₹79 True Floor Price including 8% waste and 6% Leader Fee', () => {
   const result = computeFairPriceFloor(GOLDEN_SAMPLE_BAG_COST);
@@ -45,6 +45,24 @@ test('evaluateCapacityAndSwarm triggers Cluster Swarm and auto-pauses ONDC at 10
   assert.equal(swarm.shgsRequired, 4);
   assert.equal(swarm.utilizationPercent, 100);
   assert.equal(swarm.listingAutoPaused, true);
+});
+
+test('member-level availability and capacities drive single-SHG capacity', () => {
+  const result = evaluateCapacityAndSwarm({
+    shgWomenCount: 5,
+    weeklyCapacityPerWoman: 12,
+    committedUnits: 20,
+    incomingOrderQty: 35,
+    memberCapacities: [
+      { id: 'm1', name: 'Member 1', weeklyCapacity: 10, available: true },
+      { id: 'm2', name: 'Member 2', weeklyCapacity: 8, available: true },
+      { id: 'm3', name: 'Member 3', weeklyCapacity: 12, available: false },
+    ],
+  });
+  assert.equal(result.singleShgCapacity, 18);
+  assert.equal(result.totalUnitsRequired, 55);
+  assert.equal(result.routingMode, 'CLUSTER_SWARM');
+  assert.equal(result.womenEngaged, 8);
 });
 
 test('buildBecknCatalogJson enforces FairPrice floor and reflects auto-paused stock state', () => {

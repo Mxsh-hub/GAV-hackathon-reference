@@ -51,6 +51,7 @@ export interface CapacityEvaluationInput {
   weeklyCapacityPerWoman: number;
   committedUnits: number;
   incomingOrderQty: number;
+  memberCapacities?: { id: string; name: string; weeklyCapacity: number; available: boolean }[];
 }
 
 export interface CapacityEvaluationResult {
@@ -66,7 +67,19 @@ export interface CapacityEvaluationResult {
 export function evaluateCapacityAndSwarm(
   input: CapacityEvaluationInput
 ): CapacityEvaluationResult {
-  const singleShgCapacity = Math.max(1, input.shgWomenCount * input.weeklyCapacityPerWoman);
+  const availableMembers = input.memberCapacities
+    ? input.memberCapacities.filter((member) => member.available)
+    : [];
+  const memberCapacity = availableMembers.reduce(
+    (sum, member) => sum + Math.max(0, Number(member.weeklyCapacity)),
+    0
+  );
+  const womenCount = input.memberCapacities
+    ? availableMembers.length
+    : Math.max(0, input.shgWomenCount);
+  const singleShgCapacity = input.memberCapacities
+    ? memberCapacity
+    : Math.max(1, womenCount * input.weeklyCapacityPerWoman);
   const totalUnitsRequired = Math.max(0, input.committedUnits + input.incomingOrderQty);
   const rawPct = Math.round((totalUnitsRequired / singleShgCapacity) * 100);
   const utilizationPercent = Math.min(100, rawPct);
@@ -75,10 +88,14 @@ export function evaluateCapacityAndSwarm(
   const shgsRequired = Math.max(1, Math.ceil(totalUnitsRequired / singleShgCapacity));
   const womenEngaged =
     routingMode === 'CLUSTER_SWARM'
-      ? shgsRequired * input.shgWomenCount
+      ? shgsRequired * Math.max(1, womenCount)
       : Math.min(
-          input.shgWomenCount,
-          Math.max(1, Math.ceil(totalUnitsRequired / Math.max(1, input.weeklyCapacityPerWoman)))
+          Math.max(1, womenCount),
+          input.memberCapacities
+            ? availableMembers.filter((member) => {
+                return member.weeklyCapacity > 0;
+              }).length
+            : Math.max(1, Math.ceil(totalUnitsRequired / Math.max(1, input.weeklyCapacityPerWoman)))
         );
   const listingAutoPaused = rawPct >= 100;
 
@@ -104,10 +121,50 @@ export interface BecknItemInput {
   shgName: string;
   cityCode: string;
   isPaused: boolean;
+  catalogItems?: SellableCatalogItem[];
+}
+
+export interface SellableCatalogItem {
+  id: string;
+  name: string;
+  shortDesc: string;
+  dimensionsCm: string;
+  priceInr: number;
+  floorInr: number;
+  availableQty: number;
+  active: boolean;
 }
 
 export function buildBecknCatalogJson(item: BecknItemInput) {
   const safePrice = Math.max(item.priceInr, item.floorInr);
+  const catalogItems = (item.catalogItems ?? [{
+    id: item.itemId,
+    name: item.name,
+    shortDesc: item.shortDesc,
+    dimensionsCm: item.dimensionsCm,
+    priceInr: safePrice,
+    floorInr: item.floorInr,
+    availableQty: item.availableQty,
+    active: true,
+  }]).filter((catalogItem) => catalogItem.active);
+  const becknItems = catalogItems.map((catalogItem) => ({
+    id: catalogItem.id,
+    descriptor: {
+      name: catalogItem.name,
+      short_desc: catalogItem.shortDesc,
+    },
+    price: {
+      currency: 'INR',
+      value: String(Math.max(catalogItem.priceInr, catalogItem.floorInr)),
+      fairprice_floor_locked: String(catalogItem.floorInr),
+    },
+    quantity: {
+      available: {
+        count: item.isPaused ? '0' : String(Math.max(0, catalogItem.availableQty)),
+      },
+      status: item.isPaused ? 'AUTO_PAUSED_AT_100_CAPACITY' : 'IN_STOCK',
+    },
+  }));
   return {
     context: {
       domain: 'ONDC:RET16',
@@ -126,36 +183,22 @@ export function buildBecknCatalogJson(item: BecknItemInput) {
               name: item.shgName,
               short_desc: 'Verified Women SHG Producer Collective (eSaras / ONDC Ready)',
             },
-            items: [
-              {
-                id: item.itemId,
-                descriptor: {
-                  name: item.name,
-                  short_desc: item.shortDesc,
-                },
-                price: {
-                  currency: 'INR',
-                  value: String(safePrice),
-                  fairprice_floor_locked: String(item.floorInr),
-                },
-                quantity: {
-                  available: {
-                    count: item.isPaused ? '0' : String(item.availableQty),
-                  },
-                  status: item.isPaused ? 'AUTO_PAUSED_AT_100_CAPACITY' : 'IN_STOCK',
-                },
+            items: becknItems.map((becknItem) => {
+              const catalogItem = catalogItems.find((candidate) => candidate.id === becknItem.id);
+              return {
+                ...becknItem,
                 tags: [
                   {
                     code: 'calibration',
                     list: [
                       { code: 'reference', value: 'INR_10_NOTE_SCALE' },
-                      { code: 'dimensions_cm', value: item.dimensionsCm },
+                      { code: 'dimensions_cm', value: catalogItem?.dimensionsCm ?? item.dimensionsCm },
                       { code: 'engine3_golden_sample', value: 'ISOLATED_D65_COLOR_CORRECTED' },
                     ],
                   },
                 ],
-              },
-            ],
+              };
+            }),
           },
         ],
       },

@@ -25,7 +25,6 @@ export const CRAFT_PROFILES: CraftProfile[] = [
     leadTimeDays: 14,
     conciseSummary: 'Double-ikat mulberry silk treated with castor oil and natural alizarin dyes on pit looms.',
     noteBox: { left: 69, top: 63, width: 19, height: 24, rotateDeg: 18 },
-    sam2Polygon: 'polygon(8% 58%, 41% 38%, 80% 49%, 63% 85%, 24% 72%)',
     personas: {
       member: {
         name: 'Ramaiah Koli',
@@ -128,7 +127,6 @@ export const CRAFT_PROFILES: CraftProfile[] = [
     leadTimeDays: 14,
     conciseSummary: '4.2 kg solid sand-cast brass vessel hand-chiseled with fine Marori floral engraving.',
     noteBox: { left: 55, top: 61, width: 34, height: 27, rotateDeg: 14 },
-    sam2Polygon: 'polygon(26% 32%, 73% 32%, 74% 58%, 62% 65%, 36% 65%, 25% 55%)',
     personas: {
       member: {
         name: 'Ustad Farooq Ahmad',
@@ -230,7 +228,6 @@ export const CRAFT_PROFILES: CraftProfile[] = [
     leadTimeDays: 12,
     conciseSummary: 'Non-toxic seasoned Wrightia wood turned by hand and sealed with vegetable-dyed natural lac.',
     noteBox: { left: 59, top: 59, width: 33, height: 30, rotateDeg: 22 },
-    sam2Polygon: 'polygon(14% 38%, 63% 29%, 80% 31%, 79% 62%, 52% 76%, 16% 62%)',
     personas: {
       member: {
         name: 'Nanjundaiah M.',

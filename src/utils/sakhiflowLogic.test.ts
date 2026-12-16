@@ -13,10 +13,10 @@ import {
   evaluateBomVariance,
   formatPaiseToInr,
   GOLDEN_LOWBALL_INQUIRY_TEXT,
-  LedgerEntry,
   parseInquiryText,
   verifyLedgerChain,
 } from './sakhiflowLogic.ts';
+import type { LedgerEntry } from './sakhiflowLogic.ts';
 
 test('Screen 1: Golden lowball inquiry computes ₹39,500 floor vs ₹27,000 offer (-₹12,500 / -₹25/pc)', () => {
   const parsed = parseInquiryText(GOLDEN_LOWBALL_INQUIRY_TEXT);
@@ -53,6 +53,16 @@ test('Screen 2: 5 SHG members total 500 bags and Golden Rescue redistributes 25 
   assert.equal(plan.handoffToKavyaMeters, 3.2);
   assert.equal(plan.handoffToMeenaMeters, 6.8);
   assert.equal(plan.handoffToKavyaMeters + plan.handoffToMeenaMeters, 10);
+});
+
+test('Screen 2: rescue report for a non-Sunita member uses that source and real peer IDs', () => {
+  const members = createInitialShgMembers();
+  const plan = buildGoldenRescuePlan(members, 100, 4, 'Member family emergency', 'priya');
+  assert.equal(plan.sourceMemberId, 'priya');
+  assert.equal(plan.sourceMemberName, 'Priya');
+  assert.equal(plan.deficitBags, 20);
+  assert.equal(plan.peerMemberIds[0], 'meena');
+  assert.equal(plan.peerMemberIds[1], 'kavya');
 });
 
 test('Screen 3: 70/30 Day-2 rework piece-rate split is exact in integer paise', () => {

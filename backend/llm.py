@@ -125,6 +125,23 @@ async def call_openrouter(messages: list[dict], use_tools: bool = True) -> dict:
         await client.close()
 
 async def call_vision(prompt: str, image_data_url: str) -> str:
+    if settings.GEMINI_API_KEY and not settings.MOCK_MODE:
+        import base64
+        from google import genai
+        from google.genai import types
+        header, _, b64 = image_data_url.partition(',')
+        mime_type = 'image/jpeg'
+        if 'image/png' in header:
+            mime_type = 'image/png'
+        elif 'image/webp' in header:
+            mime_type = 'image/webp'
+        raw_bytes = base64.b64decode(b64) if b64 else b''
+        client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        result = client.models.generate_content(
+            model=settings.GEMINI_FLASH_MODEL,
+            contents=[types.Part.from_bytes(data=raw_bytes, mime_type=mime_type), prompt],
+        )
+        return result.text or ''
     res = await call_openrouter(
         messages=[{
             'role': 'user',
@@ -136,6 +153,55 @@ async def call_vision(prompt: str, image_data_url: str) -> str:
         use_tools=False,
     )
     return res.get('choices', [{}])[0].get('message', {}).get('content', '')
+
+
+async def call_chat_text(prompt: str, system_prompt: str | None = None) -> str | None:
+    if settings.MOCK_MODE:
+        return None
+    if settings.GEMINI_API_KEY:
+        try:
+            from google import genai
+            client = genai.Client(api_key=settings.GEMINI_API_KEY)
+            full_prompt = f'{system_prompt}\n\n{prompt}' if system_prompt else prompt
+            result = client.models.generate_content(
+                model=settings.GEMINI_FLASH_MODEL,
+                contents=[full_prompt],
+            )
+            if result.text:
+                return result.text.strip()
+        except Exception:
+            pass
+    if settings.OPENROUTER_API_KEY:
+        try:
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(
+                base_url=settings.OPENROUTER_BASE_URL.rstrip('/') + '/',
+                api_key=settings.OPENROUTER_API_KEY,
+                timeout=min(20.0, float(settings.LOCAL_LLM_TIMEOUT_SEC)),
+                default_headers={
+                    'HTTP-Referer': settings.public_base_url,
+                    'X-Title': 'SAKHIFLOW',
+                },
+            )
+            try:
+                messages = []
+                if system_prompt:
+                    messages.append({'role': 'system', 'content': system_prompt})
+                messages.append({'role': 'user', 'content': prompt})
+                result = await client.chat.completions.create(
+                    model=settings.OPENROUTER_MODEL,
+                    messages=messages,
+                    temperature=0.2,
+                )
+                content = result.choices[0].message.content if result.choices else None
+                if content:
+                    return str(content).strip()
+            finally:
+                await client.close()
+        except Exception:
+            pass
+    return None
+
 
 async def route_message(messages: list[dict]) -> dict:
     import httpx
