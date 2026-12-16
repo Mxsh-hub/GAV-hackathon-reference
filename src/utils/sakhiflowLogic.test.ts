@@ -13,7 +13,7 @@ import {
   evaluateBomVariance,
   formatPaiseToInr,
   GOLDEN_LOWBALL_INQUIRY_TEXT,
-  LedgerEntry,
+  type LedgerEntry,
   parseInquiryText,
   verifyLedgerChain,
 } from './sakhiflowLogic.ts';

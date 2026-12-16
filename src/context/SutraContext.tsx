@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { CRAFT_PROFILES } from '../data/crafts';
 import {
   AgentStage,
@@ -10,13 +18,14 @@ import {
   VisionMode,
   WhatsAppMessage,
 } from '../types/sutra';
-import { computeClusterSplit, computePricingTiers } from '../utils/sutraLogic';
+import { computeClusterSplit, computePricingTiers, PricingCalculationResult } from '../utils/sutraLogic';
 import {
   computeFairPriceFloor,
   evaluateCapacityAndSwarm,
   GOLDEN_SAMPLE_BAG_COST,
 } from '../utils/ondcBridgeLogic';
 import { sutraApi } from '../services/sutraApi';
+import { sakhiFlowApi } from '../services/sakhiFlowApi';
 import { playArtisanSpeech, SpeechPlaybackHandle } from '../utils/audioPlayer';
 
 export interface OndcOrderReceipt {
@@ -98,6 +107,13 @@ interface SutraContextValue {
   isPlayingVoice: boolean;
   activeVoiceId: string | null;
   toggleVoiceNote: (voiceId: string, craftOverride?: CraftProfile) => void;
+
+  // Live backend / AI / DB state
+  backendMode: 'checking' | 'live' | 'open-local';
+  isNegotiating: boolean;
+  ondcBecknCatalog: Record<string, unknown> | null;
+  liveVisionOutput: CraftProfile['vision'] | null;
+  pricingRagNorms: Record<string, unknown> | null;
 
   resetWorkspace: () => void;
 }
@@ -206,11 +222,19 @@ function getInitialPage(): PageRoute {
 
 export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [page, setPage] = useState<PageRoute>(getInitialPage);
+  const [craftsState, setCraftsState] = useState<CraftProfile[]>(CRAFT_PROFILES);
   const [activeCraftId, setActiveCraftIdState] = useState<CraftId>('pochampally-ikat');
+  const [backendMode, setBackendMode] = useState<'checking' | 'live' | 'open-local'>('checking');
+  const [isNegotiating, setIsNegotiating] = useState<boolean>(false);
+  const [activeSutraOrderId, setActiveSutraOrderId] = useState<string>('ORD-2026-004');
+  const [ondcBecknCatalog, setOndcBecknCatalog] = useState<Record<string, unknown> | null>(null);
+  const [liveVisionOutput, setLiveVisionOutput] = useState<CraftProfile['vision'] | null>(null);
+  const [livePricingOverride, setLivePricingOverride] = useState<PricingCalculationResult | null>(null);
+  const [pricingRagNorms, setPricingRagNorms] = useState<Record<string, unknown> | null>(null);
 
   const activeCraft = useMemo(
-    () => CRAFT_PROFILES.find((c) => c.id === activeCraftId) ?? CRAFT_PROFILES[0],
-    [activeCraftId]
+    () => craftsState.find((c) => c.id === activeCraftId) ?? craftsState[0],
+    [craftsState, activeCraftId]
   );
 
   // Orchestration controls
@@ -223,21 +247,27 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [dailyFairWage, setDailyFairWage] = useState<number>(activeCraft.pricing.defaultDailyWage);
   const [includeHiddenLabor, setIncludeHiddenLabor] = useState<boolean>(true);
 
-  const pricingComputed = useMemo(
-    () =>
-      computePricingTiers({
-        rawMaterialCost,
-        masterDays,
-        dailyFairWage,
-        hiddenHouseholdLabor: activeCraft.pricing.hiddenHouseholdLabor,
-        includeHiddenLabor,
-        wholesaleMarginSpread:
-          activeCraft.pricing.recommendedWholesale - activeCraft.pricing.walkAwayFloor,
-        retailToWholesaleRatio:
-          activeCraft.pricing.recommendedRetail / activeCraft.pricing.recommendedWholesale,
-      }),
-    [rawMaterialCost, masterDays, dailyFairWage, includeHiddenLabor, activeCraft]
-  );
+  const pricingComputed = useMemo(() => {
+    if (livePricingOverride) return livePricingOverride;
+    return computePricingTiers({
+      rawMaterialCost,
+      masterDays,
+      dailyFairWage,
+      hiddenHouseholdLabor: activeCraft.pricing.hiddenHouseholdLabor,
+      includeHiddenLabor,
+      wholesaleMarginSpread:
+        activeCraft.pricing.recommendedWholesale - activeCraft.pricing.walkAwayFloor,
+      retailToWholesaleRatio:
+        activeCraft.pricing.recommendedRetail / activeCraft.pricing.recommendedWholesale,
+    });
+  }, [
+    livePricingOverride,
+    rawMaterialCost,
+    masterDays,
+    dailyFairWage,
+    includeHiddenLabor,
+    activeCraft,
+  ]);
 
   const initialBundle = useMemo(() => buildInitialThreads(activeCraft), [activeCraft]);
 
@@ -293,12 +323,125 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [isPlayingVoice, activeVoiceId, stopVoice, activeCraft]
   );
 
-  const setVisionMode = useCallback((mode: VisionMode) => {
-    setVisionModeState(mode);
-    if (mode === 'raw') setCompareSlider(92);
-    if (mode === 'opencv') setCompareSlider(34);
-    if (mode === 'sam2') setCompareSlider(0);
+  const setVisionMode = useCallback(
+    (mode: VisionMode) => {
+      setVisionModeState(mode);
+      if (mode === 'raw') setCompareSlider(92);
+      if (mode === 'opencv') setCompareSlider(34);
+      if (mode === 'sam2') setCompareSlider(0);
+      void sutraApi.calibrateVision({ craft: activeCraft, mode }).then((res) => {
+        if (res.mode === 'live') {
+          setLiveVisionOutput(res.vision);
+          setBackendMode('live');
+        }
+      });
+    },
+    [activeCraft]
+  );
+
+  // Hydrate crafts & backend health on mount
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [healthRes, craftsRes] = await Promise.all([
+        sakhiFlowApi.checkHealth(),
+        sutraApi.fetchCrafts(),
+      ]);
+      if (cancelled) return;
+      if (healthRes.ok || craftsRes.mode === 'live') {
+        setBackendMode('live');
+      } else {
+        setBackendMode('open-local');
+      }
+      if (craftsRes.mode === 'live' && craftsRes.crafts.length > 0) {
+        setCraftsState((prev) =>
+          prev.map((localCraft) => {
+            const remote = craftsRes.crafts.find((c) => c.id === localCraft.id);
+            if (!remote) return localCraft;
+            return {
+              ...localCraft,
+              craftName: remote.craftName ?? localCraft.craftName,
+              shortName: remote.shortName ?? localCraft.shortName,
+              giCode: remote.giCode ?? localCraft.giCode,
+              giTag: remote.giTag ?? localCraft.giTag,
+              pricing: remote.pricing
+                ? { ...localCraft.pricing, ...remote.pricing }
+                : localCraft.pricing,
+              vision: remote.vision ? { ...localCraft.vision, ...remote.vision } : localCraft.vision,
+            };
+          })
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  // Debounced live Pricing Oracle sync when pricing parameters change
+  useEffect(() => {
+    setLivePricingOverride(null);
+    if (backendMode === 'open-local') return;
+    let cancelled = false;
+    const timer = globalThis.setTimeout(() => {
+      void sutraApi
+        .runPricingOracle({
+          craftId: activeCraft.id,
+          rawMaterialCost,
+          masterDays,
+          dailyFairWage,
+          hiddenHouseholdLabor: activeCraft.pricing.hiddenHouseholdLabor,
+          includeHiddenLabor,
+          wholesaleMarginSpread:
+            activeCraft.pricing.recommendedWholesale - activeCraft.pricing.walkAwayFloor,
+          retailToWholesaleRatio:
+            activeCraft.pricing.recommendedRetail / activeCraft.pricing.recommendedWholesale,
+        })
+        .then((res) => {
+          if (cancelled || res.mode !== 'live') return;
+          setLivePricingOverride({
+            floor: res.floor,
+            wholesale: res.wholesale,
+            retail: res.retail,
+            masterLaborTotal: res.masterLaborTotal,
+          });
+          if (res.ragNorms) setPricingRagNorms(res.ragNorms);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      globalThis.clearTimeout(timer);
+    };
+  }, [
+    backendMode,
+    activeCraft.id,
+    activeCraft.pricing.hiddenHouseholdLabor,
+    activeCraft.pricing.recommendedWholesale,
+    activeCraft.pricing.walkAwayFloor,
+    activeCraft.pricing.recommendedRetail,
+    rawMaterialCost,
+    masterDays,
+    dailyFairWage,
+    includeHiddenLabor,
+  ]);
+
+  // Sync cluster ledger when switching to swarm stage or changing craft
+  useEffect(() => {
+    if (backendMode !== 'live') return;
+    let cancelled = false;
+    void sutraApi.fetchClusterLedger(activeCraftId).then((res) => {
+      if (cancelled || res.mode !== 'live') return;
+      if (Array.isArray(res.clusterSplit) && res.clusterSplit.length > 0 && negotiationState === 'IDLE') {
+        setProposal((prev) => ({
+          ...prev,
+          clusterSplit: res.clusterSplit as OrderProposal['clusterSplit'],
+        }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [backendMode, activeCraftId, activeAgentStage, negotiationState]);
 
   const resetForCraft = useCallback(
     (craft: CraftProfile) => {
@@ -310,6 +453,8 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setIncludeHiddenLabor(true);
       setVisionModeState('opencv');
       setCompareSlider(34);
+      setLiveVisionOutput(null);
+      setLivePricingOverride(null);
       setMemberMessages(fresh.memberMessages);
       setLeaderMessages(fresh.leaderMessages);
       setDealerMessages(fresh.dealerMessages);
@@ -323,11 +468,11 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const setActiveCraftId = useCallback(
     (id: CraftId) => {
-      const next = CRAFT_PROFILES.find((c) => c.id === id) ?? CRAFT_PROFILES[0];
+      const next = craftsState.find((c) => c.id === id) ?? craftsState[0];
       setActiveCraftIdState(id);
       resetForCraft(next);
     },
-    [resetForCraft]
+    [craftsState, resetForCraft]
   );
 
   const resetWorkspace = useCallback(() => {
@@ -341,13 +486,6 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!trimmed) return;
       const ts = timeNow();
 
-      void sutraApi.notifyMemberInbound({
-        craftId: activeCraft.id,
-        senderPhone: activeCraft.personas.member.phone,
-        text: trimmed,
-        messageType: isBatchSubmit ? 'batch_submit' : 'text',
-      });
-
       const outgoing: WhatsAppMessage = {
         id: `m-${Date.now()}`,
         direction: 'outgoing',
@@ -359,19 +497,33 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         text: trimmed,
       };
 
-      const botAck: WhatsAppMessage = {
-        id: `m-ack-${Date.now() + 1}`,
-        direction: 'incoming',
-        senderLabel: 'SUTRA Guild Bot',
-        timestamp: ts,
-        kind: 'text',
-        actionTag: isBatchSubmit ? 'Logged to SHG' : 'Synced',
-        text: isBatchSubmit
-          ? `Batch logged and shared with SHG Leader ${activeCraft.personas.leader.name}. Floor protected at ₹${pricingComputed.floor.toLocaleString('en-IN')}.`
-          : `Update received and synced with SHG Leader ${activeCraft.personas.leader.name}.`,
-      };
+      setMemberMessages((prev) => [...prev, outgoing]);
 
-      setMemberMessages((prev) => [...prev, outgoing, botAck]);
+      void sutraApi
+        .notifyMemberInbound({
+          craftId: activeCraft.id,
+          senderPhone: activeCraft.personas.member.phone,
+          text: trimmed,
+          messageType: isBatchSubmit ? 'batch_submit' : 'text',
+          orderId: activeSutraOrderId,
+        })
+        .then((res) => {
+          if (res.mode === 'live') setBackendMode('live');
+          const botAck: WhatsAppMessage = {
+            id: `m-ack-${Date.now() + 1}`,
+            direction: 'incoming',
+            senderLabel: 'SUTRA Guild Bot',
+            timestamp: timeNow(),
+            kind: 'text',
+            actionTag: isBatchSubmit ? 'Logged to SHG' : 'Synced',
+            text:
+              res.ackText ??
+              (isBatchSubmit
+                ? `Batch logged and shared with SHG Leader ${activeCraft.personas.leader.name}. Floor protected at ₹${pricingComputed.floor.toLocaleString('en-IN')}.`
+                : `Update received and synced with SHG Leader ${activeCraft.personas.leader.name}.`),
+          };
+          setMemberMessages((prev) => [...prev, botAck]);
+        });
 
       setLeaderMessages((prev) => [
         ...prev,
@@ -466,6 +618,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
 
       setDealerMessages((prev) => [...prev, dealerMsg]);
+      setIsNegotiating(true);
 
       void sutraApi
         .evaluateDealerNegotiation({
@@ -477,6 +630,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           preset,
         })
         .then((evaluated) => {
+          if (evaluated.mode === 'live') setBackendMode('live');
           setProposal(evaluated.proposal);
           setNegotiationState(evaluated.nextState);
           setLeaderDecision('none');
@@ -513,6 +667,9 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               text: leaderAlertText,
             },
           ]);
+        })
+        .finally(() => {
+          setIsNegotiating(false);
         });
     },
     [activeCraft, pricingComputed.floor, pricingComputed.wholesale, proposal]
@@ -574,20 +731,39 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const signedProposal: OrderProposal = { ...proposal, varianceAccepted: true };
     setProposal(signedProposal);
     setIsVarianceModalOpen(false);
+    void sutraApi.persistOrderEscrow(activeSutraOrderId, {
+      escrowStatus: 'VARIANCE_SIGNED',
+      advanceAmountInr: signedProposal.advanceAmount,
+      makerQrCount: signedProposal.clusterSplit.length,
+      varianceAccepted: true,
+    });
     pushApprovalCardToLeader(signedProposal, activeCraft);
-  }, [proposal, activeCraft, pushApprovalCardToLeader]);
+  }, [proposal, activeCraft, activeSutraOrderId, pushApprovalCardToLeader]);
 
   const approveOrderAsLeader = useCallback(() => {
     const ts = timeNow();
     setLeaderDecision('approved');
     setNegotiationState('CONTRACT_LOCKED');
 
-    void sutraApi.submitLeaderDecision({
-      craftId: activeCraft.id,
-      decision: 'APPROVE',
-      unitPrice: proposal.unitPrice,
-      quantity: proposal.quantity,
-    });
+    void sutraApi
+      .submitLeaderDecision({
+        orderId: activeSutraOrderId,
+        craftId: activeCraft.id,
+        decision: 'APPROVE',
+        unitPrice: proposal.unitPrice,
+        quantity: proposal.quantity,
+      })
+      .then((res) => {
+        if (res.mode === 'live') {
+          setBackendMode('live');
+          void sutraApi.persistOrderEscrow(activeSutraOrderId, {
+            escrowStatus: res.escrowStatus ?? 'ADVANCE_RELEASED',
+            advanceAmountInr: res.advanceAmountInr ?? proposal.advanceAmount,
+            makerQrCount: proposal.clusterSplit.length,
+            varianceAccepted: proposal.varianceAccepted,
+          });
+        }
+      });
 
     const primaryAlloc = proposal.clusterSplit[0];
 
@@ -651,6 +827,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setNegotiationState('SWARM_QUOTED');
 
     void sutraApi.submitLeaderDecision({
+      orderId: activeSutraOrderId,
       craftId: activeCraft.id,
       decision: 'COUNTER',
       unitPrice: bumpedRate,
@@ -699,11 +876,22 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const generateOndcListing = useCallback(() => {
     setOndcListingGenerated(true);
     setOndcFloorProtectedNotice(false);
-    void sutraApi.generateOndcCatalog({
-      itemId: 'SHG-BAG-001',
-      fairPriceFloorInr: bagFairPriceFloor,
-    });
-  }, [bagFairPriceFloor]);
+    const availableQty = Math.max(0, 180 - ondcCommittedUnits);
+    void sutraApi
+      .generateOndcCatalog({
+        itemId: 'SHG-BAG-001',
+        fairPriceFloorInr: bagFairPriceFloor,
+        priceInr: ondcListingPrice,
+        availableQty,
+        shgName: activeCraft.personas.leader.location,
+        cityCode: 'std:040',
+        isPaused: ondcCommittedUnits >= 180,
+      })
+      .then((res) => {
+        if (res.mode === 'live') setBackendMode('live');
+        setOndcBecknCatalog(res.catalog);
+      });
+  }, [bagFairPriceFloor, ondcCommittedUnits, ondcListingPrice, activeCraft.personas.leader.location]);
 
   const setOndcListingPrice = useCallback(
     (price: number) => {
@@ -728,111 +916,118 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         incomingOrderQty: quantity,
       });
 
-      const orderId = `ONDC-${Math.floor(1000 + Math.random() * 9000)}`;
-      const totalInr = quantity * unitPrice;
+      const localOrderId = `ONDC-${Math.floor(1000 + Math.random() * 9000)}`;
+      const localTotalInr = quantity * unitPrice;
       const advPct = activeCraft.swarm.advanceRequiredPercent;
-      const advAmount = Math.round(totalInr * (advPct / 100));
 
       setOndcListingGenerated(true);
       setOndcCommittedUnits(cap.totalUnitsRequired);
 
-      const receipt: OndcOrderReceipt = {
-        orderId,
-        itemName: 'Handwoven SHG Cotton-Jute Tote Bag',
-        quantity,
-        unitPriceInr: unitPrice,
-        totalInr,
-        routingMode: cap.routingMode,
-        shgsRequired: cap.shgsRequired,
-        womenEngaged: cap.womenEngaged,
-        autoPaused: cap.listingAutoPaused,
+      const applyOndcReceipt = (receipt: OndcOrderReceipt) => {
+        setOndcLastOrder(receipt);
+        setActiveSutraOrderId(receipt.orderId);
+
+        const advAmount = Math.round(receipt.totalInr * (advPct / 100));
+        const ts = timeNow();
+        const split = computeClusterSplit(activeCraft, receipt.quantity, receipt.unitPriceInr);
+        const updatedProposal: OrderProposal = {
+          unitPrice: receipt.unitPriceInr,
+          quantity: receipt.quantity,
+          deadlineDays: 14,
+          advancePercent: advPct,
+          advanceAmount: advAmount,
+          totalValue: receipt.totalInr,
+          clusterSplit: split,
+          varianceAccepted: true,
+          dealerNote: `${receipt.orderId} · Incoming ONDC ${receipt.quantity}-bag order`,
+        };
+
+        setProposal(updatedProposal);
+        setNegotiationState('AWAITING_LEADER_APPROVAL');
+        setLeaderDecision('pending');
+
+        setDealerMessages((prev) => [
+          ...prev,
+          {
+            id: `d-ondc-${Date.now()}`,
+            direction: 'outgoing',
+            senderLabel: 'ONDC Buyer App (eSaras B2B)',
+            timestamp: ts,
+            kind: 'text',
+            actionTag: `ONDC Order ${receipt.orderId}`,
+            text: `Placed ONDC order for ${receipt.quantity} Handwoven SHG Tote Bags @ ₹${receipt.unitPriceInr}/bag (Total ₹${receipt.totalInr.toLocaleString('en-IN')}).`,
+          },
+          {
+            id: `d-ondc-ack-${Date.now() + 1}`,
+            direction: 'incoming',
+            senderLabel: 'SakhiFlow ONDC Bridge',
+            timestamp: ts,
+            kind: 'text',
+            actionTag:
+              receipt.routingMode === 'CLUSTER_SWARM'
+                ? `Cluster Swarm (${receipt.shgsRequired} SHGs)`
+                : 'Single SHG Allocated',
+            text: `FairPrice floor ₹${bagFairPriceFloor} verified. Routed to ${receipt.shgsRequired} SHG(s) (${receipt.womenEngaged} women). ${
+              receipt.autoPaused ? 'ONDC stock auto-paused at 100% workload.' : ''
+            } Awaiting SHG Leader approval.`,
+          },
+        ]);
+
+        setLeaderMessages((prev) => [
+          ...prev,
+          {
+            id: `l-ondc-${Date.now() + 2}`,
+            direction: 'incoming',
+            senderLabel: 'SakhiFlow ONDC Bridge',
+            timestamp: ts,
+            kind: 'approval-request',
+            actionTag: `ONDC Bulk Order · ${receipt.orderId}`,
+            text: `Incoming ONDC order: ${receipt.quantity} bags @ ₹${receipt.unitPriceInr}/bag (${
+              receipt.routingMode === 'CLUSTER_SWARM'
+                ? `Cluster Swarm across ${receipt.shgsRequired} SHGs`
+                : 'Single SHG Engine 2 Allocation'
+            }).`,
+          },
+        ]);
+
+        setMemberMessages((prev) => [
+          ...prev,
+          {
+            id: `m-ondc-${Date.now() + 3}`,
+            direction: 'system',
+            senderLabel: 'SakhiFlow ONDC Bridge',
+            timestamp: ts,
+            text: `Incoming ONDC ${receipt.orderId}: ${receipt.quantity} bags @ ₹${receipt.unitPriceInr}/bag (${
+              receipt.routingMode === 'CLUSTER_SWARM'
+                ? `Cluster Swarm across ${receipt.shgsRequired} SHGs`
+                : 'Single SHG lot'
+            }). Awaiting SHG Leader approval.`,
+          },
+        ]);
       };
-      setOndcLastOrder(receipt);
 
-      void sutraApi.createOndcOrderIntake({
-        itemId: 'SHG-BAG-001',
-        quantity,
-        lockedUnitPrice: unitPrice,
-        triggerClusterSwarm: cap.routingMode === 'CLUSTER_SWARM',
-      });
-
-      // Push live ONDC order straight into SakhiFlow WhatsApp Sandboxes & Cluster Swarm
-      const ts = timeNow();
-      const split = computeClusterSplit(activeCraft, quantity, unitPrice);
-      const updatedProposal: OrderProposal = {
-        unitPrice,
-        quantity,
-        deadlineDays: 14,
-        advancePercent: advPct,
-        advanceAmount: advAmount,
-        totalValue: totalInr,
-        clusterSplit: split,
-        varianceAccepted: true,
-        dealerNote: `${orderId} · Incoming ONDC ${quantity}-bag order`,
-      };
-
-      setProposal(updatedProposal);
-      setNegotiationState('AWAITING_LEADER_APPROVAL');
-      setLeaderDecision('pending');
-
-      setDealerMessages((prev) => [
-        ...prev,
-        {
-          id: `d-ondc-${Date.now()}`,
-          direction: 'outgoing',
-          senderLabel: 'ONDC Buyer App (eSaras B2B)',
-          timestamp: ts,
-          kind: 'text',
-          actionTag: `ONDC Order ${orderId}`,
-          text: `Placed ONDC order for ${quantity} Handwoven SHG Tote Bags @ ₹${unitPrice}/bag (Total ₹${totalInr.toLocaleString('en-IN')}).`,
-        },
-        {
-          id: `d-ondc-ack-${Date.now() + 1}`,
-          direction: 'incoming',
-          senderLabel: 'SakhiFlow ONDC Bridge',
-          timestamp: ts,
-          kind: 'text',
-          actionTag:
-            cap.routingMode === 'CLUSTER_SWARM'
-              ? `Cluster Swarm (${cap.shgsRequired} SHGs)`
-              : 'Single SHG Allocated',
-          text: `FairPrice floor ₹${bagFairPriceFloor} verified. Routed to ${cap.shgsRequired} SHG(s) (${cap.womenEngaged} women). ${
-            cap.listingAutoPaused ? 'ONDC stock auto-paused at 100% workload.' : ''
-          } Awaiting SHG Leader approval.`,
-        },
-      ]);
-
-      setLeaderMessages((prev) => [
-        ...prev,
-        {
-          id: `l-ondc-${Date.now() + 2}`,
-          direction: 'incoming',
-          senderLabel: 'SakhiFlow ONDC Bridge',
-          timestamp: ts,
-          kind: 'approval-request',
-          actionTag: `ONDC Bulk Order · ${orderId}`,
-          text: `Incoming ONDC order: ${quantity} bags @ ₹${unitPrice}/bag (${
-            cap.routingMode === 'CLUSTER_SWARM'
-              ? `Cluster Swarm across ${cap.shgsRequired} SHGs`
-              : 'Single SHG Engine 2 Allocation'
-          }).`,
-        },
-      ]);
-
-      setMemberMessages((prev) => [
-        ...prev,
-        {
-          id: `m-ondc-${Date.now() + 3}`,
-          direction: 'system',
-          senderLabel: 'SakhiFlow ONDC Bridge',
-          timestamp: ts,
-          text: `Incoming ONDC ${orderId}: ${quantity} bags @ ₹${unitPrice}/bag (${
-            cap.routingMode === 'CLUSTER_SWARM'
-              ? `Cluster Swarm across ${cap.shgsRequired} SHGs`
-              : 'Single SHG lot'
-          }). Awaiting SHG Leader approval.`,
-        },
-      ]);
+      void sutraApi
+        .createOndcOrderIntake({
+          itemId: 'SHG-BAG-001',
+          quantity,
+          lockedUnitPrice: unitPrice,
+          triggerClusterSwarm: cap.routingMode === 'CLUSTER_SWARM',
+          committedUnits: ondcCommittedUnits,
+        })
+        .then((res) => {
+          if (res.mode === 'live') setBackendMode('live');
+          applyOndcReceipt({
+            orderId: res.orderId || localOrderId,
+            itemName: 'Handwoven SHG Cotton-Jute Tote Bag',
+            quantity: res.quantity ?? quantity,
+            unitPriceInr: res.lockedUnitPrice ?? unitPrice,
+            totalInr: res.totalInr ?? localTotalInr,
+            routingMode: res.routingMode ?? cap.routingMode,
+            shgsRequired: res.shgsRequired ?? cap.shgsRequired,
+            womenEngaged: res.womenEngaged ?? cap.womenEngaged,
+            autoPaused: res.autoPaused ?? cap.listingAutoPaused,
+          });
+        });
     },
     [ondcListingPrice, bagFairPriceFloor, ondcCommittedUnits, activeCraft]
   );
@@ -840,6 +1035,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const resetOndcBridge = useCallback(() => {
     setOndcCommittedUnits(108);
     setOndcLastOrder(null);
+    setOndcBecknCatalog(null);
     setOndcListingPriceState(bagFairPriceFloor);
     setOndcFloorProtectedNotice(false);
   }, [bagFairPriceFloor]);
@@ -847,7 +1043,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const value: SutraContextValue = {
     page,
     setPage,
-    crafts: CRAFT_PROFILES,
+    crafts: craftsState,
     activeCraftId,
     activeCraft,
     setActiveCraftId,
@@ -897,6 +1093,11 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     isPlayingVoice,
     activeVoiceId,
     toggleVoiceNote,
+    backendMode,
+    isNegotiating,
+    ondcBecknCatalog,
+    liveVisionOutput,
+    pricingRagNorms,
     resetWorkspace,
   };
 
