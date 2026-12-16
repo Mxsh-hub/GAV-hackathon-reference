@@ -143,3 +143,9 @@ python -m py_compile scripts/seed_demo.py
 
 - **`Dockerfile`**: Builds the Python 3.12 backend container on port `8000` with `PYTHONPATH=/app`.
 - **`render.yaml`**: Configures the `sakhiflow-api` Docker web service with `/health` check and required production environment variables.
+
+## Fine-Tuned QLoRA Model (sakhiflow-qlora)
+- **Base Model:** Qwen/Qwen2.5-7B-Instruct (4-bit NF4 QLoRA, =16, lora_alpha=32, lora_dropout=0.05)
+- **Training Dataset:** 2,500 Hindi/Hinglish SHG negotiation & operations rows (sakhiflow_train.jsonl, 200 validation rows)
+- **Inference Routing:** Backend routes chat completions to the fine-tuned adapter via LOCAL_LLM_BASE_URL (OpenAI-compatible T4 GPU endpoint) with automatic OpenRouter cloud fallback.
+- **Artifacts:** See ml/sakhiflow-qwen-lora/adapter_config.json, ml/sakhiflow-qwen-lora/MODEL_CARD.md, and ml/.
