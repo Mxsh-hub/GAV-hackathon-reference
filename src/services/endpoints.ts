@@ -1,4 +1,4 @@
-import { OpenEndpointSpec } from '../types/sutra';
+import type { OpenEndpointSpec } from '../types/sutra.ts';
 
 export const API_ENV_BASE_URLS = {
   backend: (import.meta.env?.VITE_BACKEND_API_URL as string | undefined)?.trim() || '',
@@ -197,4 +197,15 @@ export function buildEndpointUrl(baseUrl: string, path: string): string | null {
   if (!cleanBase) return null;
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   return `${cleanBase}${cleanPath}`;
+}
+
+/**
+ * Resolves an API URL using an explicit VITE_*_API_URL override when set,
+ * or falls back to a relative path so Vite dev/preview proxy (and same-origin
+ * reverse proxies) route /api, /webhooks, /uploads, and /health seamlessly.
+ */
+export function resolveEndpointUrl(baseUrl: string, path: string): string {
+  const explicit = buildEndpointUrl(baseUrl, path);
+  if (explicit) return explicit;
+  return path.startsWith('/') ? path : `/${path}`;
 }

@@ -1,4 +1,4 @@
-import { ClusterAllocation, CraftProfile, NegotiationState, OrderProposal } from '../types/sutra';
+import type { ClusterAllocation, CraftProfile, NegotiationState, OrderProposal } from '../types/sutra.ts';
 
 export interface PricingCalculationInput {
   rawMaterialCost: number;

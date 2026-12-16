@@ -6,7 +6,7 @@ import {
   computeFairPriceFloor,
   evaluateCapacityAndSwarm,
   GOLDEN_SAMPLE_BAG_COST,
-} from './ondcBridgeLogic';
+} from './ondcBridgeLogic.ts';
 
 test('computeFairPriceFloor computes ₹79 True Floor Price including 8% waste and 6% Leader Fee', () => {
   const result = computeFairPriceFloor(GOLDEN_SAMPLE_BAG_COST);
