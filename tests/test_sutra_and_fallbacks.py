@@ -112,6 +112,32 @@ async def test_sutra_v1_whatsapp_ondc_db_and_aiml_endpoints(client, monkeypatch)
     assert intake_body['lockedUnitPrice'] == 79
     assert intake_body['routingMode'] == 'CLUSTER_SWARM'
 
+    r_intake_committed = await client.post('/api/v1/ondc/orders/intake', json={
+        'itemId': 'SHG-BAG-001',
+        'quantity': 90,
+        'committedUnits': 108,
+        'lockedUnitPrice': 79,
+        'triggerClusterSwarm': True,
+    })
+    assert r_intake_committed.status_code == 200
+    c_body = r_intake_committed.json()
+    assert c_body['routingMode'] == 'CLUSTER_SWARM'
+    assert c_body['shgsRequired'] == 2
+    assert c_body['womenEngaged'] == 30
+    assert c_body['autoPaused'] is True
+
+    r_intake_forced = await client.post('/api/v1/ondc/orders/intake', json={
+        'itemId': 'SHG-BAG-001',
+        'quantity': 90,
+        'lockedUnitPrice': 79,
+        'triggerClusterSwarm': True,
+    })
+    assert r_intake_forced.status_code == 200
+    f_body = r_intake_forced.json()
+    assert f_body['routingMode'] == 'CLUSTER_SWARM'
+    assert f_body['shgsRequired'] == 2
+    assert f_body['womenEngaged'] == 30
+
     # 3. DB read/patch endpoints
     r_crafts = await client.get('/api/v1/db/crafts')
     assert r_crafts.status_code == 200
