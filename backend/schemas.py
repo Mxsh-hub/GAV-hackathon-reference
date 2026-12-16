@@ -10,6 +10,7 @@ class IntakeRequest(StrictModel):
     buyer_offer_inr: float = Field(default=27000, ge=0)
     product_type: str = 'tote bag'
 class RescueShortfall(StrictModel):
+    order_id: str | None = None
     member_id: str
     new_promised_qty: int = Field(ge=0)
     spare_cloth_meters: float = Field(default=0, ge=0)

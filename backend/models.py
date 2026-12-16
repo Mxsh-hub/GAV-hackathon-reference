@@ -85,6 +85,47 @@ class PayoutBatch(Base):
     status: Mapped[str] = mapped_column(String(30), default='LOCKED')
     votes_json: Mapped[str] = mapped_column(Text, default='{}')
 
+class CraftRecord(Base):
+    __tablename__ = 'craft_records'
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    craft_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    short_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    category: Mapped[str] = mapped_column(String(60), default='Handloom')
+    gi_code: Mapped[str] = mapped_column(String(40), default='')
+    origin_city: Mapped[str] = mapped_column(String(80), default='')
+    cluster_location: Mapped[str] = mapped_column(String(160), default='')
+    unit_label: Mapped[str] = mapped_column(String(40), default='unit')
+    moq: Mapped[int] = mapped_column(Integer, default=10)
+    default_order_qty: Mapped[int] = mapped_column(Integer, default=30)
+    lead_time_days: Mapped[int] = mapped_column(Integer, default=14)
+    walk_away_floor_inr: Mapped[int] = mapped_column(Integer, default=0)
+    recommended_wholesale_inr: Mapped[int] = mapped_column(Integer, default=0)
+    recommended_retail_inr: Mapped[int] = mapped_column(Integer, default=0)
+    profile_json: Mapped[str] = mapped_column(Text, default='{}')
+
+class OrderEscrow(Base):
+    __tablename__ = 'order_escrows'
+    order_id: Mapped[str] = mapped_column(String, primary_key=True)
+    escrow_status: Mapped[str] = mapped_column(String(40), default='PENDING')
+    advance_amount_inr: Mapped[int] = mapped_column(BigInteger, default=0)
+    maker_qr_count: Mapped[int] = mapped_column(Integer, default=0)
+    variance_accepted: Mapped[bool] = mapped_column(Boolean, default=False)
+    indiapost_lot_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    payload_json: Mapped[str] = mapped_column(Text, default='{}')
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+class InboundEvent(Base):
+    __tablename__ = 'inbound_events'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel: Mapped[str] = mapped_column(String(30), index=True)
+    sender_role: Mapped[str] = mapped_column(String(30), default='member')
+    craft_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    order_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    member_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(60), default='MESSAGE')
+    payload_json: Mapped[str] = mapped_column(Text, default='{}')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
 LEDGER_TRIGGER_DDL = """
 CREATE OR REPLACE FUNCTION reject_ledger_mutation() RETURNS trigger AS $$
 BEGIN RAISE EXCEPTION 'ledger_entries is append-only; insert a linked ADJUSTMENT row instead'; END;
