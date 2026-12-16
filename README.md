@@ -1,6 +1,13 @@
 ﻿# SAKHIFLOW / SUTRA — Full-Stack Platform
 
-Voice-first Agentic AI Coordinator for women's Self-Help Groups (SHGs): FastAPI + PostgreSQL 16 backend (with integer-paise financial engines, OpenCV CIELAB/CLAHE image normalization, immutable hash-chained ledger, and dual-mode LLM routing) paired with a React + Vite PWA frontend.
+Voice-first Agentic AI Coordinator for women's Self-Help Groups (SHGs): a FastAPI + PostgreSQL 16 backend (integer-paise financial engines, OpenCV CIELAB/CLAHE image normalization, immutable hash-chained ledger, and Ollama → OpenRouter → Gemini → deterministic AI fallback) paired directly with a React + Vite PWA frontend.
+
+### Architecture & Key Capabilities
+- **Frontend (`src/`, Vite on `:3000`)**: Leader PWA (Quote Guard, Mid-Order Rescue, Day-2 QA, BOM Auditor & Quorum Payouts), WhatsApp Sandboxes, Multi-Agent Orchestration, and ONDC Seller Bridge. Connects directly to FastAPI at `http://localhost:8000` (with automatic offline fallback if unreachable).
+- **Backend (`backend/`, FastAPI on `:8000`)**:
+  - Core SakhiFlow APIs: `/health`, `/api/demo/reset`, `/api/orders/*`, `/api/rescue/*`, `/api/qa/*`, `/api/ledger/*`, `/api/payouts/*`
+  - Webhooks & Voice Quorum: `/webhooks/whatsapp`, `/webhooks/ivr-dtmf`, `/api/speakerphone/consent`
+  - SUTRA / ONDC / DB / AI-ML APIs: `/api/v1/whatsapp/*`, `/api/v1/ondc/*`, `/api/v1/db/*`, `/api/v1/aiml/*`
 
 ---
 
@@ -105,10 +112,11 @@ See [`.env.example`](.env.example) for the complete list:
 ## 4. Database Seeding & Immutability Notes
 
 - `backend/main.py` initializes tables via SQLAlchemy `Base.metadata.create_all` and installs the PostgreSQL `ledger_entries_immutable` trigger (`BEFORE UPDATE OR DELETE` on `ledger_entries`).
-- `scripts/seed_demo.py` handles both SQLite and PostgreSQL safely (using `TRUNCATE ... RESTART IDENTITY CASCADE` on PostgreSQL so resetting demo data never collides with the append-only row trigger) and seeds:
+- `scripts/seed_demo.py` handles both SQLite and PostgreSQL safely (using `TRUNCATE ... RESTART IDENTITY CASCADE` on PostgreSQL across all 9 core/SUTRA tables—including `order_escrows` and `inbound_events`—so resetting demo data never collides with the append-only row trigger) and seeds:
   - 5 SHG members (`sunita`, `kavya`, `meena`, `priya`, `asha`)
   - Demo order `demo-500-tote` (500 tote bags, allocations, and initial cloth bill variance ledger entry)
   - Demo images under `$UPLOAD_DIR/demo/` (`golden_tote.png`, `day2_defect_tote.png`, `kaccha_cloth_bill_19500.png`)
+- `GET /api/v1/db/crafts` auto-seeds the 3 GI craft records (`craft_records`) when empty.
 - Pass `--if-empty` for idempotent container startup seeding without wiping existing data.
 
 ---
@@ -119,8 +127,9 @@ See [`.env.example`](.env.example) for the complete list:
 # Backend unit & HTTP workflow tests
 python -m pytest -v
 
-# Frontend typecheck & production build
+# Frontend typecheck, unit tests & production build
 npm run lint
+npm test
 npm run build
 
 # Infrastructure validation
