@@ -166,6 +166,37 @@ test('sutraApi uses live backend response when fetch succeeds and falls back cle
     assert.equal(fallbackOndc.mode, 'open-local');
     assert.equal(fallbackOndc.routingMode, 'CLUSTER_SWARM');
     assert.equal(fallbackOndc.autoPaused, true);
+
+    // 3. Verify createOndcOrderIntake forwards committedUnits when live
+    const capturedBodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      capturedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({
+          orderId: 'ONDC-9001',
+          quantity: 90,
+          lockedUnitPrice: 79,
+          floorProtected: true,
+          totalInr: 7110,
+          routingMode: 'CLUSTER_SWARM',
+          shgsRequired: 2,
+          womenEngaged: 30,
+          autoPaused: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const liveOndc = await sutraApi.createOndcOrderIntake({
+      itemId: 'SHG-BAG-001',
+      quantity: 90,
+      lockedUnitPrice: 79,
+      triggerClusterSwarm: true,
+      committedUnits: 108,
+    });
+    assert.equal(liveOndc.mode, 'live');
+    assert.equal(capturedBodies[0]?.committedUnits, 108);
+    assert.equal(liveOndc.routingMode, 'CLUSTER_SWARM');
   } finally {
     globalThis.fetch = originalFetch;
   }

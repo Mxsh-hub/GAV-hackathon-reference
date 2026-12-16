@@ -551,7 +551,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ]);
       }
     },
-    [activeCraft, pricingComputed.floor, pricingComputed.wholesale]
+    [activeCraft, activeSutraOrderId, pricingComputed.floor, pricingComputed.wholesale]
   );
 
   // 2. SHG Leader Sandbox Action
@@ -805,7 +805,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         text: `SHG Leader ${activeCraft.personas.leader.name} approved your order! ${proposal.quantity} ${activeCraft.unitLabel}s scheduled for ${proposal.deadlineDays}-day dispatch via unified IndiaPost/ONDC pickup.`,
       },
     ]);
-  }, [activeCraft, proposal]);
+  }, [activeCraft, activeSutraOrderId, proposal]);
 
   const counterOrderAsLeader = useCallback(() => {
     const ts = timeNow();
@@ -871,7 +871,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         text: `SHG Leader ${activeCraft.personas.leader.name} countered dealer offer to ₹${bumpedRate.toLocaleString('en-IN')}/${activeCraft.unitLabel} to protect material margins.`,
       },
     ]);
-  }, [activeCraft, proposal]);
+  }, [activeCraft, activeSutraOrderId, proposal]);
 
   const generateOndcListing = useCallback(() => {
     setOndcListingGenerated(true);

@@ -311,6 +311,7 @@ export const sutraApi = {
         quantity: payload.quantity,
         lockedUnitPrice: payload.lockedUnitPrice,
         triggerClusterSwarm: payload.triggerClusterSwarm,
+        ...(payload.committedUnits !== undefined ? { committedUnits: payload.committedUnits } : {}),
       },
     });
     if (res.ok && res.data.orderId) {
