@@ -266,6 +266,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
   const rescueTimersRef = useRef<ReturnType<typeof globalThis.setTimeout>[]>([]);
   const activeRescueIdRef = useRef<number | null>(null);
   const memberQaIdsRef = useRef<Record<string, number>>({});
+  const backendAllocationsRef = useRef<Record<string, number>>({});
   const backendExpenseIdRef = useRef<number | null>(null);
   const quorumBatchIdRef = useRef<string | null>(null);
   const goldenSampleSyncedOrderRef = useRef<string | null>(null);
@@ -341,12 +342,21 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!targetOrder) return;
 
       setLiveOrderId(targetOrder.order_id);
-      const [qaRes, ledgerRes, quorumRes] = await Promise.all([
+      const [orderDetailRes, qaRes, ledgerRes, quorumRes] = await Promise.all([
+        sakhiFlowApi.getOrder(targetOrder.order_id),
         sakhiFlowApi.getQaQueue(),
         sakhiFlowApi.getLedger(targetOrder.order_id),
         sakhiFlowApi.getQuorum(targetOrder.order_id),
       ]);
       if (cancelled) return;
+
+      if (orderDetailRes.ok && Array.isArray(orderDetailRes.data.allocations)) {
+        const allocMap: Record<string, number> = {};
+        for (const a of orderDetailRes.data.allocations) {
+          allocMap[a.member_id] = a.quantity;
+        }
+        backendAllocationsRef.current = allocMap;
+      }
 
       if (qaRes.ok) {
         for (const item of qaRes.data) {
@@ -542,7 +552,14 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
         if (!intakeRes.ok) return;
         const newOrderId = intakeRes.data.order_id;
         setLiveOrderId(newOrderId);
-        await sakhiFlowApi.allocateOrder(newOrderId);
+        const allocRes = await sakhiFlowApi.allocateOrder(newOrderId);
+        if (allocRes.ok && Array.isArray(allocRes.data.allocations)) {
+          const allocMap: Record<string, number> = {};
+          for (const a of allocRes.data.allocations) {
+            allocMap[a.member_id] = a.quantity;
+          }
+          backendAllocationsRef.current = allocMap;
+        }
       })
       .finally(() => {
         setIsSyncing(false);
@@ -579,21 +596,36 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       });
 
       const backendShortfallPromise = backendConnected
-        ? sakhiFlowApi
-            .reportShortfall({
+        ? (async () => {
+            let backendAssigned = backendAllocationsRef.current[params.memberId];
+            if (typeof backendAssigned !== 'number') {
+              const ordRes = await sakhiFlowApi.getOrder(liveOrderId);
+              if (ordRes.ok && Array.isArray(ordRes.data.allocations)) {
+                const allocMap: Record<string, number> = {};
+                for (const a of ordRes.data.allocations) {
+                  allocMap[a.member_id] = a.quantity;
+                }
+                backendAllocationsRef.current = allocMap;
+                backendAssigned = allocMap[params.memberId];
+              }
+            }
+            const backendNewPromisedQty =
+              typeof backendAssigned === 'number'
+                ? Math.max(0, backendAssigned - plan.deficitBags)
+                : params.deliverableBags;
+            const res = await sakhiFlowApi.reportShortfall({
               order_id: liveOrderId,
               member_id: params.memberId,
-              new_promised_qty: params.deliverableBags,
+              new_promised_qty: backendNewPromisedQty,
               spare_cloth_meters: params.unusedClothMeters,
               reason: params.reason,
-            })
-            .then((res) => {
-              if (res.ok) {
-                activeRescueIdRef.current = res.data.id;
-                return res.data.id;
-              }
-              return null;
-            })
+            });
+            if (res.ok) {
+              activeRescueIdRef.current = res.data.id;
+              return res.data.id;
+            }
+            return null;
+          })()
         : Promise.resolve(null);
 
       const ts = nowTimeLabel();
@@ -711,10 +743,26 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       void (async () => {
         let rescueId = activeRescueIdRef.current;
         if (rescueId === null) {
+          let backendAssigned = backendAllocationsRef.current[plan.sourceMemberId];
+          if (typeof backendAssigned !== 'number') {
+            const ordRes = await sakhiFlowApi.getOrder(liveOrderId);
+            if (ordRes.ok && Array.isArray(ordRes.data.allocations)) {
+              const allocMap: Record<string, number> = {};
+              for (const a of ordRes.data.allocations) {
+                allocMap[a.member_id] = a.quantity;
+              }
+              backendAllocationsRef.current = allocMap;
+              backendAssigned = allocMap[plan.sourceMemberId];
+            }
+          }
+          const backendNewPromisedQty =
+            typeof backendAssigned === 'number'
+              ? Math.max(0, backendAssigned - plan.deficitBags)
+              : plan.deliverableBags;
           const r = await sakhiFlowApi.reportShortfall({
             order_id: liveOrderId,
             member_id: plan.sourceMemberId,
-            new_promised_qty: plan.deliverableBags,
+            new_promised_qty: backendNewPromisedQty,
             spare_cloth_meters: plan.unusedClothMeters,
             reason: plan.reason,
           });
@@ -755,6 +803,19 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!rescuePlan) return;
     if (backendConnected && activeRescueIdRef.current !== null) {
       void sakhiFlowApi.approveRescue(activeRescueIdRef.current);
+    }
+    if (typeof backendAllocationsRef.current[rescuePlan.sourceMemberId] === 'number') {
+      backendAllocationsRef.current[rescuePlan.sourceMemberId] = Math.max(
+        0,
+        backendAllocationsRef.current[rescuePlan.sourceMemberId] - rescuePlan.deficitBags
+      );
+    }
+    if (typeof backendAllocationsRef.current.kavya === 'number') {
+      backendAllocationsRef.current.kavya += rescuePlan.kavyaExtraBags;
+    }
+    if (typeof backendAllocationsRef.current.meena === 'number') {
+      backendAllocationsRef.current.meena +=
+        rescuePlan.meenaOverflowBags + rescuePlan.meenaBaseExtraBags;
     }
     setMembers((prev) =>
       prev.map((m) => {
@@ -804,7 +865,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       },
     ]);
     showToast('Rescue Plan applied across Sunita, Kavya & Meena!');
-  }, [rescuePlan, showToast]);
+  }, [backendConnected, rescuePlan, showToast]);
 
   // Screen 3 Actions: Day-2 QA
   const loadDay2SamplePreset = useCallback(() => {
@@ -1364,6 +1425,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     stopAudio();
     activeRescueIdRef.current = null;
     memberQaIdsRef.current = {};
+    backendAllocationsRef.current = {};
     backendExpenseIdRef.current = null;
     quorumBatchIdRef.current = null;
     goldenSampleSyncedOrderRef.current = null;
@@ -1390,9 +1452,17 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     setLastVoiceCommand(null);
     setActiveScreen('quote');
     if (backendConnected) {
-      void sakhiFlowApi.resetDemo().then((res) => {
+      void sakhiFlowApi.resetDemo().then(async (res) => {
         if (res.ok && res.data.order_id) {
           setLiveOrderId(res.data.order_id);
+          const ordRes = await sakhiFlowApi.getOrder(res.data.order_id);
+          if (ordRes.ok && Array.isArray(ordRes.data.allocations)) {
+            const allocMap: Record<string, number> = {};
+            for (const a of ordRes.data.allocations) {
+              allocMap[a.member_id] = a.quantity;
+            }
+            backendAllocationsRef.current = allocMap;
+          }
         }
       });
     }
