@@ -12,6 +12,7 @@ export type NegotiationState =
   | 'IDLE'
   | 'LOWBALL_BLOCKED'
   | 'SWARM_QUOTED'
+  | 'AWAITING_CLUSTER_CAPACITY'
   | 'AWAITING_LEADER_APPROVAL'
   | 'CONTRACT_LOCKED'
   | 'COUNTERED';

@@ -21,6 +21,17 @@ import { sutraApi } from '../services/sutraApi';
 import { sakhiFlowApi } from '../services/sakhiFlowApi';
 import { playArtisanSpeech, SpeechPlaybackHandle } from '../utils/audioPlayer';
 
+const DEFAULT_ONDC_WORKERS = 15;
+const DEFAULT_ONDC_CAPACITY_PER_WORKER = 12;
+
+const createDefaultOndcMemberCapacities = () =>
+  Array.from({ length: DEFAULT_ONDC_WORKERS }, (_, index) => ({
+    id: `member-${index + 1}`,
+    name: `Member ${index + 1}`,
+    weeklyCapacity: DEFAULT_ONDC_CAPACITY_PER_WORKER,
+    available: true,
+  }));
+
 export interface OndcOrderReceipt {
   orderId: string;
   itemName: string;
@@ -31,6 +42,7 @@ export interface OndcOrderReceipt {
   shgsRequired: number;
   womenEngaged: number;
   autoPaused: boolean;
+  allocationStatus?: 'ALLOCATED' | 'AWAITING_PEER_CAPACITY';
 }
 
 interface SutraContextValue {
@@ -334,16 +346,10 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [ondcFloorProtectedNotice, setOndcFloorProtectedNotice] = useState<boolean>(false);
   const [ondcCommittedUnits, setOndcCommittedUnits] = useState<number>(108);
   const [ondcLastOrder, setOndcLastOrder] = useState<OndcOrderReceipt | null>(null);
-  const [ondcAvailableWomen, setOndcAvailableWomenState] = useState<number>(15);
+  const [ondcAvailableWomen, setOndcAvailableWomenState] = useState<number>(DEFAULT_ONDC_WORKERS);
   const [ondcMemberCapacities, setOndcMemberCapacities] = useState<
     { id: string; name: string; weeklyCapacity: number; available: boolean }[]
-  >([
-    { id: 'member-1', name: 'Member 1', weeklyCapacity: 12, available: true },
-    { id: 'member-2', name: 'Member 2', weeklyCapacity: 12, available: true },
-    { id: 'member-3', name: 'Member 3', weeklyCapacity: 12, available: true },
-    { id: 'member-4', name: 'Member 4', weeklyCapacity: 12, available: true },
-    { id: 'member-5', name: 'Member 5', weeklyCapacity: 12, available: true },
-  ]);
+  >(createDefaultOndcMemberCapacities);
   const [ondcCatalogItems, setOndcCatalogItems] = useState<SellableCatalogItem[]>([
     {
       id: 'SHG-BAG-001',
@@ -653,7 +659,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           preset,
         })
         .then((evaluated) => {
-          if (evaluated.mode === 'live') setBackendMode('live');
+          setBackendMode('live');
           setProposal(evaluated.proposal);
           setNegotiationState(evaluated.nextState);
           setLeaderDecision('none');
@@ -672,7 +678,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               kind: 'dealer-quote',
               actionTag: evaluated.actionTag,
               text: evaluated.replyText,
-              canDispatchToLeader: true,
+              canDispatchToLeader: evaluated.nextState === 'SWARM_QUOTED',
             },
           ]);
           setDealerInboxThreads((threads) => ({
@@ -687,7 +693,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 kind: 'dealer-quote',
                 actionTag: evaluated.actionTag,
                 text: evaluated.replyText,
-                canDispatchToLeader: true,
+                canDispatchToLeader: evaluated.nextState === 'SWARM_QUOTED',
               },
             ],
           }));
@@ -782,6 +788,14 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           pricingInputs,
         })
         .then((evaluated) => {
+          setBackendMode('live');
+          setProposal(evaluated.proposal);
+          setNegotiationState(evaluated.nextState);
+          setLeaderDecision('none');
+          setModelReview({
+            status: evaluated.model_status,
+            summary: evaluated.model_summary,
+          });
           const reply: WhatsAppMessage = {
             id: `d-inbox-reply-${Date.now() + 1}`,
             direction: 'incoming',
@@ -790,7 +804,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             kind: 'dealer-quote',
             actionTag: evaluated.actionTag,
             text: evaluated.replyText,
-            canDispatchToLeader: true,
+            canDispatchToLeader: evaluated.nextState === 'SWARM_QUOTED',
           };
           setDealerInboxThreads((threads) => ({
             ...threads,
@@ -891,6 +905,10 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const dispatchTermsToLeader = useCallback(() => {
+    if (negotiationState !== 'SWARM_QUOTED') {
+      setAgentActionError('Only a valid dealer quote can be sent to the SHG Leader.');
+      return;
+    }
     if (!proposal.varianceAccepted) {
       setIsVarianceModalOpen(true);
       return;
@@ -911,9 +929,14 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           error instanceof Error ? error.message : 'Unable to send this quote for approval.'
         );
       });
-  }, [proposal, activeCraft, pushApprovalCardToLeader]);
+  }, [negotiationState, proposal, activeCraft, pushApprovalCardToLeader]);
 
   const confirmVarianceAndDispatch = useCallback(() => {
+    if (negotiationState !== 'SWARM_QUOTED') {
+      setAgentActionError('Only a valid dealer quote can be sent to the SHG Leader.');
+      setIsVarianceModalOpen(false);
+      return;
+    }
     const signedProposal: OrderProposal = { ...proposal, varianceAccepted: true };
     setAgentActionError(null);
     void sutraApi
@@ -935,7 +958,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           error instanceof Error ? error.message : 'Unable to send this quote for approval.'
         );
       });
-  }, [proposal, activeCraft, pushApprovalCardToLeader]);
+  }, [negotiationState, proposal, activeCraft, pushApprovalCardToLeader]);
 
   const approveOrderAsLeader = useCallback(() => {
     setAgentActionError(null);
@@ -1025,7 +1048,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const ts = timeNow();
         setProposal(updatedProposal);
         setLeaderDecision('countered');
-        setNegotiationState('SWARM_QUOTED');
+        setNegotiationState('COUNTERED');
 
         setLeaderMessages((prev) => [
           ...prev,
@@ -1049,7 +1072,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             timestamp: ts,
             kind: 'dealer-quote',
             actionTag: 'SHG Leader Counter-Offer',
-            canDispatchToLeader: true,
+            canDispatchToLeader: false,
             text: `SHG Leader ${activeCraft.personas.leader.name} proposed ₹${bumpedRate.toLocaleString('en-IN')}/${activeCraft.unitLabel} (Total ₹${newTotal.toLocaleString('en-IN')}, Advance ₹${newAdvance.toLocaleString('en-IN')}). The dealer must confirm the counter before a new approval request.`,
           },
         ]);
@@ -1142,6 +1165,7 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           shgsRequired: cap.shgsRequired,
           womenEngaged: cap.womenEngaged,
           autoPaused: response.autoPaused,
+          allocationStatus: response.allocationStatus,
         };
         const ts = timeNow();
         const advancePercent = activeCraft.swarm.advanceRequiredPercent;
@@ -1162,8 +1186,12 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setOndcLastOrder(receipt);
         setActiveSutraOrderId(receipt.orderId);
         setProposal(updatedProposal);
-        setNegotiationState('AWAITING_LEADER_APPROVAL');
-        setLeaderDecision('pending');
+        const awaitingPeerCapacity =
+          response.allocationStatus === 'AWAITING_PEER_CAPACITY';
+        setNegotiationState(
+          awaitingPeerCapacity ? 'AWAITING_CLUSTER_CAPACITY' : 'AWAITING_LEADER_APPROVAL'
+        );
+        setLeaderDecision(awaitingPeerCapacity ? 'none' : 'pending');
         setDealerMessages((prev) => [
           ...prev,
           {
@@ -1187,7 +1215,11 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 : 'Single SHG Allocated',
             text: `FairPrice floor ₹${bagFairPriceFloor} verified. Routed to ${receipt.shgsRequired} SHG(s) (${receipt.womenEngaged} women). ${
               receipt.autoPaused ? 'ONDC stock auto-paused at 100% workload.' : ''
-            } Awaiting SHG Leader approval.`,
+            } ${
+              awaitingPeerCapacity
+                ? 'Waiting for partner SHG capacity confirmations before leader approval.'
+                : 'Awaiting SHG Leader approval.'
+            }`,
           },
         ]);
 
@@ -1198,13 +1230,17 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             direction: 'incoming',
             senderLabel: 'SakhiFlow ONDC Bridge',
             timestamp: ts,
-            kind: 'approval-request',
+            kind: awaitingPeerCapacity ? 'text' : 'approval-request',
             actionTag: `ONDC Bulk Order · ${receipt.orderId}`,
             text: `Incoming ONDC order: ${receipt.quantity} bags @ ₹${receipt.unitPriceInr}/bag (${
               receipt.routingMode === 'CLUSTER_SWARM'
                 ? `Cluster Swarm across ${receipt.shgsRequired} SHGs`
                 : 'Single SHG Engine 2 Allocation'
-            }).`,
+            }). ${
+              awaitingPeerCapacity
+                ? 'Partner SHG capacity confirmation is required before approval.'
+                : 'Ready for leader approval.'
+            }`,
           },
         ]);
 
@@ -1219,7 +1255,11 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               receipt.routingMode === 'CLUSTER_SWARM'
                 ? `Cluster Swarm across ${receipt.shgsRequired} SHGs`
                 : 'Single SHG lot'
-            }). Awaiting SHG Leader approval.`,
+            }). ${
+              awaitingPeerCapacity
+                ? 'Waiting for partner SHG capacity confirmations.'
+                : 'Awaiting SHG Leader approval.'
+            }`,
           },
         ]);
       } catch (error) {
@@ -1246,10 +1286,8 @@ export const SutraProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setOndcBecknCatalog(null);
     setOndcListingPriceState(bagFairPriceFloor);
     setOndcFloorProtectedNotice(false);
-    setOndcAvailableWomenState(15);
-    setOndcMemberCapacities((members) =>
-      members.map((member) => ({ ...member, weeklyCapacity: 12, available: true }))
-    );
+    setOndcAvailableWomenState(DEFAULT_ONDC_WORKERS);
+    setOndcMemberCapacities(createDefaultOndcMemberCapacities());
   }, [bagFairPriceFloor]);
 
   const setOndcAvailableWomen = useCallback((count: number) => {

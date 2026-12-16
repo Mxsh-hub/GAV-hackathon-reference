@@ -95,7 +95,8 @@ export interface OndcOrderIntakeResponse {
   totalInr: number;
   routingMode: 'CLUSTER_SWARM' | 'DIRECT';
   autoPaused: boolean;
-  entryHash: string;
+  entryHash?: string;
+  allocationStatus?: 'ALLOCATED' | 'AWAITING_PEER_CAPACITY';
 }
 
 export interface LeaderDealerChatResponse {
@@ -638,40 +639,78 @@ export const sutraApi = {
     catalogItems?: unknown[];
   }): Promise<OndcOrderIntakeResponse> {
     const response = await postRequired<{
-      order_id: string;
-      item_id: string;
-      quantity: number;
-      locked_unit_price_paise: number;
-      routing_mode: 'CLUSTER_SWARM' | 'DIRECT';
-      total_inr: number;
-      auto_paused: boolean;
-      entry_hash: string;
+      order_id?: unknown;
+      orderId?: unknown;
+      item_id?: unknown;
+      itemId?: unknown;
+      quantity?: unknown;
+      locked_unit_price_paise?: unknown;
+      lockedUnitPrice?: unknown;
+      routing_mode?: unknown;
+      routingMode?: unknown;
+      total_inr?: unknown;
+      totalInr?: unknown;
+      auto_paused?: unknown;
+      autoPaused?: unknown;
+      entry_hash?: unknown;
+      entryHash?: unknown;
+      allocation_status?: unknown;
+      allocationStatus?: unknown;
     }>(
       '/api/v1/ondc/orders/intake',
       payload
     );
+    if (!response || typeof response !== 'object') {
+      throw new Error('The ONDC backend returned an incomplete order response.');
+    }
+    const orderId = response.order_id ?? response.orderId;
+    const itemId = response.item_id ?? response.itemId;
+    const quantity = Number(response.quantity);
+    const lockedUnitPrice =
+      response.locked_unit_price_paise !== undefined
+        ? Number(response.locked_unit_price_paise) / 100
+        : Number(response.lockedUnitPrice);
+    const routingMode = response.routing_mode ?? response.routingMode;
+    const totalInr = Number(response.total_inr ?? response.totalInr);
+    const autoPaused = response.auto_paused ?? response.autoPaused;
+    const entryHash = response.entry_hash ?? response.entryHash;
+    const allocationStatus = response.allocation_status ?? response.allocationStatus;
     if (
-      typeof response.order_id !== 'string' ||
-      typeof response.item_id !== 'string' ||
-      !Number.isFinite(response.quantity) ||
-      !Number.isFinite(response.locked_unit_price_paise) ||
-      !['CLUSTER_SWARM', 'DIRECT'].includes(response.routing_mode) ||
-      !Number.isFinite(response.total_inr) ||
-      typeof response.auto_paused !== 'boolean' ||
-      typeof response.entry_hash !== 'string'
+      typeof orderId !== 'string' ||
+      !orderId.trim() ||
+      typeof itemId !== 'string' ||
+      !itemId.trim() ||
+      !Number.isFinite(quantity) ||
+      quantity <= 0 ||
+      !Number.isFinite(lockedUnitPrice) ||
+      lockedUnitPrice <= 0 ||
+      !Number.isFinite(totalInr) ||
+      (routingMode !== 'CLUSTER_SWARM' &&
+        routingMode !== 'DIRECT' &&
+        routingMode !== 'SINGLE_SHG_ALLOCATION') ||
+      typeof autoPaused !== 'boolean' ||
+      (entryHash !== undefined && typeof entryHash !== 'string') ||
+      (allocationStatus !== undefined &&
+        allocationStatus !== 'ALLOCATED' &&
+        allocationStatus !== 'AWAITING_PEER_CAPACITY')
     ) {
       throw new Error('The ONDC backend returned an incomplete order response.');
     }
     return {
       mode: 'live',
-      orderId: response.order_id,
-      itemId: response.item_id,
-      quantity: response.quantity,
-      lockedUnitPrice: response.locked_unit_price_paise / 100,
-      totalInr: response.total_inr,
-      routingMode: response.routing_mode,
-      autoPaused: response.auto_paused,
-      entryHash: response.entry_hash,
+      orderId,
+      itemId,
+      quantity,
+      lockedUnitPrice,
+      totalInr,
+      routingMode: routingMode === 'CLUSTER_SWARM' ? 'CLUSTER_SWARM' : 'DIRECT',
+      autoPaused,
+      entryHash: typeof entryHash === 'string' ? entryHash : undefined,
+      allocationStatus:
+        allocationStatus === 'ALLOCATED' ||
+        allocationStatus === 'AWAITING_PEER_CAPACITY'
+          ? allocationStatus
+          : undefined,
     };
   },
 

@@ -25,6 +25,7 @@ const NEGOTIATION_STEPS: { id: NegotiationState; label: string }[] = [
   { id: 'IDLE', label: 'Awaiting Dealer Offer' },
   { id: 'LOWBALL_BLOCKED', label: 'Lowball Guardrail Triggered' },
   { id: 'SWARM_QUOTED', label: 'Fair Quote & Swarm Calculated' },
+  { id: 'AWAITING_CLUSTER_CAPACITY', label: 'Waiting for Partner SHG Capacity' },
   { id: 'AWAITING_LEADER_APPROVAL', label: 'Pending SHG Leader Approval' },
   { id: 'CONTRACT_LOCKED', label: 'Contract & UPI Escrow Locked' },
 ];

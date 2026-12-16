@@ -152,9 +152,21 @@ async def test_frontend_v1_compatibility_routes(api_client,monkeypatch):
 
     wrapped_leader = await api_client.post('/api/v1/whatsapp/leader/decision', json={
         'method': 'POST',
-        'body': {'decision': 'APPROVE'},
+        'body': {
+            'craftId': 'pochampally-ikat',
+            'decision': 'COUNTER',
+            'unitPrice': 3500,
+            'quantity': 30,
+        },
     })
-    assert wrapped_leader.status_code == 422
+    assert wrapped_leader.status_code == 200, wrapped_leader.text
+    assert wrapped_leader.json()['decision'] == 'COUNTER'
+
+    invalid_wrapped_leader = await api_client.post('/api/v1/whatsapp/leader/decision', json={
+        'method': 'POST',
+        'body': {'decision': 'DECLINE'},
+    })
+    assert invalid_wrapped_leader.status_code == 422
 
     pricing = await api_client.post('/api/v1/aiml/pricing/oracle', json={
         'rawMaterialCost': 1150,
@@ -196,12 +208,14 @@ async def test_frontend_v1_compatibility_routes(api_client,monkeypatch):
     assert order.status_code == 200, order.text
     assert order.json()['routing_mode'] == 'CLUSTER_SWARM'
     assert order.json()['entry_hash']
+    assert order.json()['allocation_status'] == 'AWAITING_PEER_CAPACITY'
     assert order.json()['auto_paused'] is True
     bulk_ledger = await api_client.get(f"/api/v1/db/shg/{order.json()['order_id']}/ledger")
     assert bulk_ledger.status_code == 200, bulk_ledger.text
     bulk_snapshot = bulk_ledger.json()['order']
     assert bulk_snapshot['unit_price_inr'] == 79
-    assert sum(row['units'] for row in bulk_snapshot['allocations']) == 500
+    assert bulk_snapshot['status'] == 'AWAITING_CLUSTER_CAPACITY'
+    assert sum(row['units'] for row in bulk_snapshot['allocations']) == 0
 
     single_shg_order = await api_client.post('/api/v1/ondc/orders/intake', json={
         'itemId': 'SHG-BAG-001',
@@ -216,6 +230,7 @@ async def test_frontend_v1_compatibility_routes(api_client,monkeypatch):
     })
     assert single_shg_order.status_code == 200, single_shg_order.text
     assert single_shg_order.json()['routing_mode'] == 'DIRECT'
+    assert single_shg_order.json()['allocation_status'] == 'ALLOCATED'
     assert single_shg_order.json()['entry_hash']
     assert single_shg_order.json()['auto_paused'] is False
     single_ledger = await api_client.get(
@@ -233,6 +248,15 @@ async def test_frontend_v1_compatibility_routes(api_client,monkeypatch):
     assert negotiation.status_code == 200, negotiation.text
     assert negotiation.json()['nextState'] == 'LOWBALL_BLOCKED'
     assert negotiation.json()['proposal']['unitPrice'] == 3450
+    rejected_dispatch = await api_client.post('/api/v1/whatsapp/leader/decision', json={
+        'orderId': 'agent-pochampally-ikat',
+        'craftId': 'pochampally-ikat',
+        'decision': 'REQUEST_APPROVAL',
+        'unitPrice': 3450,
+        'quantity': 20,
+    })
+    assert rejected_dispatch.status_code == 409
+    assert 'valid dealer offer' in rejected_dispatch.text
 
     crafts = await api_client.get('/api/v1/db/crafts')
     assert crafts.status_code == 200, crafts.text

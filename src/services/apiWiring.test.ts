@@ -198,6 +198,32 @@ test('sutraApi uses live backend response when fetch succeeds and falls back cle
     assert.equal(liveOndc.routingMode, 'CLUSTER_SWARM');
     assert.equal(liveOndc.orderId, 'ONDC-9001');
     assert.equal(liveOndc.lockedUnitPrice, 79);
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          orderId: 'ONDC-9002',
+          itemId: 'SHG-BAG-001',
+          quantity: 500,
+          lockedUnitPrice: 79,
+          totalInr: 39500,
+          routingMode: 'SINGLE_SHG_ALLOCATION',
+          autoPaused: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const legacyOndc = await sutraApi.createOndcOrderIntake({
+      itemId: 'SHG-BAG-001',
+      quantity: 500,
+      lockedUnitPrice: 79,
+      triggerClusterSwarm: true,
+    });
+    assert.equal(legacyOndc.mode, 'live');
+    assert.equal(legacyOndc.orderId, 'ONDC-9002');
+    assert.equal(legacyOndc.lockedUnitPrice, 79);
+    assert.equal(legacyOndc.routingMode, 'DIRECT');
+    assert.equal(legacyOndc.entryHash, undefined);
   } finally {
     globalThis.fetch = originalFetch;
   }

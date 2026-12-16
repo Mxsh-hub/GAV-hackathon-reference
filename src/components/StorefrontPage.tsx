@@ -595,6 +595,16 @@ export const StorefrontPage: React.FC = () => {
                     </div>
                   </dl>
 
+                  {ondcLastOrder.allocationStatus === 'AWAITING_PEER_CAPACITY' && (
+                    <p
+                      className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E]"
+                      role="status"
+                    >
+                      Order accepted into Cluster Swarm; waiting for partner SHG capacity before
+                      household assignments and leader approval.
+                    </p>
+                  )}
+
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"

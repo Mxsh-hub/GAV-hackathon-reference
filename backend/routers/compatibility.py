@@ -226,6 +226,10 @@ async def member_inbound(payload: dict, db: AsyncSession = Depends(get_db)):
 
 @router.post('/whatsapp/leader/decision')
 async def leader_decision(payload: dict, db: AsyncSession = Depends(get_db)):
+    wrapped_payload = payload.get('body')
+    if str(payload.get('method') or '').strip().upper() == 'POST' and isinstance(wrapped_payload, dict):
+        payload = wrapped_payload
+
     decision = str(payload.get('decision') or '').strip().upper()
     if decision not in {'REQUEST_APPROVAL', 'APPROVE', 'COUNTER'}:
         raise HTTPException(422, 'decision must be REQUEST_APPROVAL, APPROVE, or COUNTER')
@@ -479,7 +483,7 @@ async def ondc_order_intake(payload: dict, db: AsyncSession = Depends(get_db)):
         buyer_offer_paise=buyer_offer_paise,
         true_floor_paise=floor_paise,
         unit_wage_paise=7900,
-        status='ALLOCATED',
+        status='CLUSTER_SWARM' if trigger_swarm else 'ALLOCATED',
         spec_json=json.dumps({
             'item_id': item_id,
             'locked_unit_price_inr': unit_price_inr,
@@ -516,25 +520,37 @@ async def ondc_order_intake(payload: dict, db: AsyncSession = Depends(get_db)):
                     'id': members[index].id,
                     'capacity_qty': capacity,
                 })
-        configured_capacity = sum(member['capacity_qty'] for member in configured_members)
-        requested_capacity = configured_capacity
-        if configured_members:
-            allocation_members = configured_members
-            if trigger_swarm and configured_capacity < quantity:
-                allocation_members = [
-                    {'id': members[index].id, 'capacity_qty': members[index].capacity_qty}
-                    for index, member in enumerate(available_payload)
-                    if index < len(members)
-                    and int(member.get('weeklyCapacity') or member.get('weekly_capacity') or 0) > 0
-                ]
-        else:
-            allocation_members = []
-    if not allocation_members:
+        requested_capacity = sum(
+            max(0, int(member.get('weeklyCapacity') or member.get('weekly_capacity') or 0))
+            for member in available_payload
+        )
+        allocation_members = configured_members
+
+    allocation_capacity = sum(member['capacity_qty'] for member in allocation_members)
+    available_capacity = (
+        requested_capacity if requested_capacity is not None else allocation_capacity
+    )
+    can_allocate_current_order = (
+        allocation_capacity >= quantity
+        and committed_units + quantity <= available_capacity
+    )
+    allocation_status = 'ALLOCATED'
+    if can_allocate_current_order:
+        try:
+            allocations = distribute_capacity(quantity, allocation_members)
+        except ValueError as exc:
+            if not trigger_swarm:
+                raise HTTPException(422, str(exc)) from exc
+            allocations = []
+            allocation_status = 'AWAITING_PEER_CAPACITY'
+    elif trigger_swarm:
+        allocations = []
+        allocation_status = 'AWAITING_PEER_CAPACITY'
+    elif not allocation_members:
         raise HTTPException(422, 'No available member capacity for this order')
-    try:
-        allocations = distribute_capacity(quantity, allocation_members)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc))
+    else:
+        raise HTTPException(422, 'Available member capacity is below the order and committed load')
+
     for allocation in allocations:
         db.add(Assignment(
             order_id=order_id,
@@ -543,8 +559,16 @@ async def ondc_order_intake(payload: dict, db: AsyncSession = Depends(get_db)):
             piece_rate_paise=unit_price_inr * 100,
             cloth_meters=allocation['cloth_meters'],
         ))
-    allocated_capacity = sum(member['capacity_qty'] for member in allocation_members)
-    stock_capacity = requested_capacity if requested_capacity is not None else allocated_capacity
+    order.status = (
+        'AWAITING_CLUSTER_CAPACITY'
+        if allocation_status == 'AWAITING_PEER_CAPACITY'
+        else 'ALLOCATED'
+    )
+    order_spec = json.loads(order.spec_json or '{}')
+    order_spec['allocation_status'] = allocation_status
+    order_spec['allocated_units'] = sum(allocation['quantity'] for allocation in allocations)
+    order.spec_json = json.dumps(order_spec)
+    stock_capacity = available_capacity
     entry = await append_entry(
         db,
         order_id=order_id,
@@ -562,6 +586,7 @@ async def ondc_order_intake(payload: dict, db: AsyncSession = Depends(get_db)):
         'total_inr': quantity * unit_price_inr,
         'auto_paused': committed_units + quantity >= stock_capacity,
         'entry_hash': entry.entry_hash,
+        'allocation_status': allocation_status,
     }
 
 
