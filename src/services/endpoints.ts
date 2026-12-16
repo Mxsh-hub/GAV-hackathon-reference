@@ -1,10 +1,16 @@
 import type { OpenEndpointSpec } from '../types/sutra.ts';
 
+export const DEFAULT_BACKEND_URL = 'http://localhost:8000';
+
+const defaultBackendBase =
+  (import.meta.env?.VITE_BACKEND_API_URL as string | undefined)?.trim() || DEFAULT_BACKEND_URL;
+
 export const API_ENV_BASE_URLS = {
-  backend: (import.meta.env?.VITE_BACKEND_API_URL as string | undefined)?.trim() || '',
-  database: (import.meta.env?.VITE_DATABASE_API_URL as string | undefined)?.trim() || '',
-  aiml: (import.meta.env?.VITE_AIML_API_URL as string | undefined)?.trim() || '',
-  whatsappWebhook: (import.meta.env?.VITE_WHATSAPP_WEBHOOK_URL as string | undefined)?.trim() || '',
+  backend: defaultBackendBase,
+  database: (import.meta.env?.VITE_DATABASE_API_URL as string | undefined)?.trim() || defaultBackendBase,
+  aiml: (import.meta.env?.VITE_AIML_API_URL as string | undefined)?.trim() || defaultBackendBase,
+  whatsappWebhook:
+    (import.meta.env?.VITE_WHATSAPP_WEBHOOK_URL as string | undefined)?.trim() || defaultBackendBase,
 } as const;
 
 export const OPEN_ENDPOINTS: OpenEndpointSpec[] = [
@@ -201,11 +207,11 @@ export function buildEndpointUrl(baseUrl: string, path: string): string | null {
 
 /**
  * Resolves an API URL using an explicit VITE_*_API_URL override when set,
- * or falls back to a relative path so Vite dev/preview proxy (and same-origin
- * reverse proxies) route /api, /webhooks, /uploads, and /health seamlessly.
+ * or falls back directly to DEFAULT_BACKEND_URL (http://localhost:8000).
  */
 export function resolveEndpointUrl(baseUrl: string, path: string): string {
   const explicit = buildEndpointUrl(baseUrl, path);
   if (explicit) return explicit;
-  return path.startsWith('/') ? path : `/${path}`;
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${DEFAULT_BACKEND_URL}${cleanPath}`;
 }

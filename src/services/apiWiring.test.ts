@@ -91,13 +91,13 @@ const SAMPLE_PROPOSAL: OrderProposal = {
   dealerNote: 'Initial',
 };
 
-test('resolveEndpointUrl preserves relative proxy paths when VITE_*_API_URL is unset', () => {
+test('resolveEndpointUrl defaults directly to http://localhost:8000 when VITE_*_API_URL is unset', () => {
   assert.equal(buildEndpointUrl('', '/api/orders'), null);
-  assert.equal(resolveEndpointUrl('', '/api/orders'), '/api/orders');
-  assert.equal(resolveEndpointUrl('', 'webhooks/whatsapp'), '/webhooks/whatsapp');
+  assert.equal(resolveEndpointUrl('', '/api/orders'), 'http://localhost:8000/api/orders');
+  assert.equal(resolveEndpointUrl('', 'webhooks/whatsapp'), 'http://localhost:8000/webhooks/whatsapp');
   assert.equal(
-    resolveEndpointUrl('http://localhost:8000/', '/api/orders'),
-    'http://localhost:8000/api/orders'
+    resolveEndpointUrl('http://127.0.0.1:9000/', '/api/orders'),
+    'http://127.0.0.1:9000/api/orders'
   );
 });
 

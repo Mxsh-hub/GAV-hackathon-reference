@@ -20,7 +20,7 @@ Docker Compose runs PostgreSQL 16 (`db`), the FastAPI backend (`api`), and the R
    ```
    - `db` starts PostgreSQL 16 on port `5432`.
    - `api` waits for `db` health, runs `python scripts/seed_demo.py --if-empty`, and launches `uvicorn` on port `8000`.
-   - `frontend` installs dependencies in an isolated container volume and starts Vite on port `3000`, proxying `/api`, `/webhooks`, `/uploads`, and `/health` to `http://api:8000`.
+   - `frontend` installs dependencies in an isolated container volume and starts Vite on port `3000`, connecting directly to the FastAPI backend at `http://localhost:8000`.
 
 3. **Open the apps:**
    - **Frontend PWA:** http://localhost:3000
@@ -73,7 +73,7 @@ Docker Compose runs PostgreSQL 16 (`db`), the FastAPI backend (`api`), and the R
    npm install   # or: bun install
    npm run dev
    ```
-2. Vite proxies `/api`, `/webhooks`, `/uploads`, and `/health` to `VITE_BACKEND_PROXY_TARGET` (default `http://localhost:8000`). Keep the `VITE_*_API_URL` variables blank in `.env` to use the proxy seamlessly, or set them to point at separate backend/DB/AI-ML/webhook hosts.
+2. The frontend calls the FastAPI backend directly at `http://localhost:8000` by default (configurable via `VITE_BACKEND_API_URL`, `VITE_DATABASE_API_URL`, `VITE_AIML_API_URL`, and `VITE_WHATSAPP_WEBHOOK_URL` in `.env`).
 
 ---
 
@@ -83,11 +83,10 @@ See [`.env.example`](.env.example) for the complete list:
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `VITE_BACKEND_PROXY_TARGET` | Vite dev/preview proxy target (`http://api:8000` in Compose) | `http://localhost:8000` |
-| `VITE_BACKEND_API_URL` | Optional direct override for backend API base URL | *(empty → uses proxy/local)* |
-| `VITE_DATABASE_API_URL` | Optional direct override for DB endpoints | *(empty → uses proxy/local)* |
-| `VITE_AIML_API_URL` | Optional direct override for AI/ML endpoints | *(empty → uses proxy/local)* |
-| `VITE_WHATSAPP_WEBHOOK_URL` | Optional direct override for WhatsApp webhook URL | *(empty → uses proxy/local)* |
+| `VITE_BACKEND_API_URL` | FastAPI backend base URL | `http://localhost:8000` |
+| `VITE_DATABASE_API_URL` | DB API base URL (defaults to `VITE_BACKEND_API_URL`) | `http://localhost:8000` |
+| `VITE_AIML_API_URL` | AI/ML API base URL (defaults to `VITE_BACKEND_API_URL`) | `http://localhost:8000` |
+| `VITE_WHATSAPP_WEBHOOK_URL` | WhatsApp webhook base URL (defaults to `VITE_BACKEND_API_URL`) | `http://localhost:8000` |
 | `DATABASE_URL` | Async SQLAlchemy URL (`postgresql+asyncpg://...` or `sqlite+aiosqlite:///...`) | `postgresql+asyncpg://postgres:postgres@localhost:5432/sakhiflow` |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins | `http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,http://127.0.0.1:3000` |
 | `PUBLIC_BASE_URL` | Public base URL used for generated `/uploads/...` URLs | `http://localhost:8000` |
