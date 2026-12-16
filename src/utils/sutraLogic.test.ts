@@ -5,9 +5,9 @@ import {
   computePricingTiers,
   evaluateDealerOffer,
   parseDealerOfferText,
-} from './sutraLogic';
-import { buildEndpointUrl } from '../services/endpoints';
-import { CraftProfile, OrderProposal } from '../types/sutra';
+} from './sutraLogic.ts';
+import { buildEndpointUrl } from '../services/endpoints.ts';
+import type { CraftProfile, OrderProposal } from '../types/sutra.ts';
 
 const MOCK_CRAFT: CraftProfile = {
   id: 'pochampally-ikat',

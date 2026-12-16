@@ -29,6 +29,8 @@ export const StorefrontPage: React.FC = () => {
     ondcCommittedUnits,
     setOndcCommittedUnits,
     ondcLastOrder,
+    ondcBecknCatalog,
+    backendMode,
     simulateOndcBulkOrder,
     resetOndcBridge,
     ondcCatalogItems,
@@ -65,6 +67,7 @@ export const StorefrontPage: React.FC = () => {
 
   const becknPayload = useMemo(
     () =>
+      ondcBecknCatalog ??
       buildBecknCatalogJson({
         itemId: 'SHG-BAG-001',
         name: 'Handwoven SHG Cotton-Jute Tote Bag',
@@ -618,6 +621,9 @@ export const StorefrontPage: React.FC = () => {
             <code className="font-mono-tabular text-[#17191C]">POST /api/v1/ondc/catalog/generate</code>
             <span aria-hidden="true"> · </span>
             <code className="font-mono-tabular text-[#17191C]">POST /api/v1/ondc/orders/intake</code>
+          </span>
+          <span className="font-mono-tabular text-[11px] font-medium text-[#5C6066]">
+            Mode: {backendMode === 'live' ? 'Live FastAPI' : 'Offline Fallback'}
           </span>
         </div>
       </section>

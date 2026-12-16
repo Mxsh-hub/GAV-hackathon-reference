@@ -1,8 +1,28 @@
-﻿.env
+﻿# Environment
+.env
+.env.local
+.env.*.local
+
+# Python
 .venv/
 venv/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+*.db
+*.sqlite
+*.sqlite3
+
+# Node / Vite / PWA
+node_modules/
+dist/
+dev-dist/
+.vite/
+*.tsbuildinfo
+
+# Runtime uploads
 uploads/
+
+# OS
 .DS_Store
 node_modules

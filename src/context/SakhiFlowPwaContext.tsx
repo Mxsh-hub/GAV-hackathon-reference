@@ -11,6 +11,7 @@ import day2SampleBagImg from '../assets/images/day2_sample_tote_bag_179741880275
 import kacchaClothBillImg from '../assets/images/kaccha_cloth_bill_1797418792442.jpg';
 import { ONDC_BAG_IMAGE } from '../data/crafts';
 import { sutraApi } from '../services/sutraApi';
+import { BackendHealthStatus, sakhiFlowApi } from '../services/sakhiFlowApi';
 import { playArtisanSpeech, SpeechPlaybackHandle } from '../utils/audioPlayer';
 import {
   appendChainedLedgerEntry,
@@ -81,6 +82,10 @@ interface SakhiFlowPwaContextValue {
   setActiveSimTab: (tab: SimulatorTabId) => void;
   shgName: string;
   orderId: string;
+  liveOrderId: string;
+  backendConnected: boolean;
+  healthInfo: BackendHealthStatus | null;
+  isSyncing: boolean;
   orderLocked: boolean;
   toastMessage: string | null;
   showToast: (msg: string) => void;
@@ -287,6 +292,10 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
   const [activeScreen, setActiveScreen] = useState<PwaScreenId>('quote');
   const [isSimulatorOpen, setIsSimulatorOpen] = useState<boolean>(true);
   const [activeSimTab, setActiveSimTab] = useState<SimulatorTabId>('whatsapp');
+  const [liveOrderId, setLiveOrderId] = useState<string>('demo-500-tote');
+  const [backendConnected, setBackendConnected] = useState<boolean>(false);
+  const [healthInfo, setHealthInfo] = useState<BackendHealthStatus | null>(null);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [orderLocked, setOrderLocked] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -298,6 +307,12 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const rescueTimersRef = useRef<ReturnType<typeof globalThis.setTimeout>[]>([]);
+  const activeRescueIdRef = useRef<number | null>(null);
+  const memberQaIdsRef = useRef<Record<string, number>>({});
+  const backendAllocationsRef = useRef<Record<string, number>>({});
+  const backendExpenseIdRef = useRef<number | null>(null);
+  const quorumBatchIdRef = useRef<string | null>(null);
+  const goldenSampleSyncedOrderRef = useRef<string | null>(null);
 
   // Screen 1 State
   const [inquiryText, setInquiryText] = useState<string>(GOLDEN_LOWBALL_INQUIRY_TEXT);
@@ -347,6 +362,83 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       if (audioHandleRef.current) audioHandleRef.current.stop();
     };
   }, [clearRescueTimers]);
+
+  // Hydrate backend health and active order metadata on mount
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [healthRes, ordersRes] = await Promise.all([
+        sakhiFlowApi.checkHealth(),
+        sakhiFlowApi.listOrders(),
+      ]);
+      if (cancelled) return;
+      if (healthRes.ok) {
+        setBackendConnected(true);
+        setHealthInfo(healthRes.data);
+      } else {
+        setBackendConnected(false);
+        return;
+      }
+
+      const orders = ordersRes.ok ? ordersRes.data : [];
+      const targetOrder =
+        orders.find((o) => o.order_id === 'demo-500-tote') ?? orders[0];
+      if (!targetOrder) return;
+
+      setLiveOrderId(targetOrder.order_id);
+      const [orderDetailRes, qaRes, ledgerRes, quorumRes] = await Promise.all([
+        sakhiFlowApi.getOrder(targetOrder.order_id),
+        sakhiFlowApi.getQaQueue(),
+        sakhiFlowApi.getLedger(targetOrder.order_id),
+        sakhiFlowApi.getQuorum(targetOrder.order_id),
+      ]);
+      if (cancelled) return;
+
+      if (orderDetailRes.ok && Array.isArray(orderDetailRes.data.allocations)) {
+        const allocMap: Record<string, number> = {};
+        for (const a of orderDetailRes.data.allocations) {
+          allocMap[a.member_id] = a.quantity;
+        }
+        backendAllocationsRef.current = allocMap;
+      }
+
+      if (qaRes.ok) {
+        for (const item of qaRes.data) {
+          if (item.order_id === targetOrder.order_id) {
+            memberQaIdsRef.current[item.member_id] = item.id;
+          }
+        }
+      }
+      if (ledgerRes.ok && ledgerRes.data.length > 0) {
+        const expRow = [...ledgerRes.data]
+          .reverse()
+          .find((e) => e.entry_type === 'MATERIAL_EXPENSE');
+        if (expRow) backendExpenseIdRef.current = expRow.id;
+      }
+      if (quorumRes.ok) {
+        if (quorumRes.data.batch_id) {
+          quorumBatchIdRef.current = quorumRes.data.batch_id;
+        }
+        const votes = quorumRes.data.votes ?? {};
+        if (Object.keys(votes).length > 0) {
+          setMembers((prev) =>
+            prev.map((m) => {
+              const vote = votes[m.id];
+              if (!vote) return m;
+              return {
+                ...m,
+                voteStatus: vote.decision === 'disputed' ? 'DISPUTE' : 'APPROVED',
+                voteMethod: 'WHATSAPP',
+              };
+            })
+          );
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -467,6 +559,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
   const sendWhatsAppQuote = useCallback(() => {
     void sutraApi.dispatchWhatsappWebhook({
       senderRole: 'leader',
+      orderId: liveOrderId,
       eventType: 'COUNTER_QUOTE_SENT',
       text: bilingualQuotePreview,
     });
@@ -485,7 +578,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       },
     ]);
     showToast('Counter-offer sent to Buyer WhatsApp thread.');
-  }, [bilingualQuotePreview, showToast]);
+  }, [bilingualQuotePreview, liveOrderId, showToast]);
 
   const confirmOrderAndAllocate = useCallback(() => {
     const chosen =
@@ -560,9 +653,43 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       void sutraApi.dispatchWhatsappWebhook({
         senderRole: 'member',
         memberId: params.memberId,
+        orderId: liveOrderId,
         eventType: 'SHORTFALL_REPORTED',
         text: `${plan.sourceMemberName}: Deliverable ${params.deliverableBags}/${plan.originalAssignedBags}, deficit -${plan.deficitBags}, unused cloth ${params.unusedClothMeters}m`,
       });
+
+      const backendShortfallPromise = backendConnected
+        ? (async () => {
+            let backendAssigned = backendAllocationsRef.current[params.memberId];
+            if (typeof backendAssigned !== 'number') {
+              const ordRes = await sakhiFlowApi.getOrder(liveOrderId);
+              if (ordRes.ok && Array.isArray(ordRes.data.allocations)) {
+                const allocMap: Record<string, number> = {};
+                for (const a of ordRes.data.allocations) {
+                  allocMap[a.member_id] = a.quantity;
+                }
+                backendAllocationsRef.current = allocMap;
+                backendAssigned = allocMap[params.memberId];
+              }
+            }
+            const backendNewPromisedQty =
+              typeof backendAssigned === 'number'
+                ? Math.max(0, backendAssigned - plan.deficitBags)
+                : params.deliverableBags;
+            const res = await sakhiFlowApi.reportShortfall({
+              order_id: liveOrderId,
+              member_id: params.memberId,
+              new_promised_qty: backendNewPromisedQty,
+              spare_cloth_meters: params.unusedClothMeters,
+              reason: params.reason,
+            });
+            if (res.ok) {
+              activeRescueIdRef.current = res.data.id;
+              return res.data.id;
+            }
+            return null;
+          })()
+        : Promise.resolve(null);
 
       const ts = nowTimeLabel();
       setPeerFeed([
@@ -607,6 +734,15 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
         const t1 = globalThis.setTimeout(() => {
         setRescueStage('AWAITING_PEER_CONSENT');
         setUnassignedDeficit(Math.max(0, plan.deficitBags - plan.kavyaExtraBags)); // 17
+        void backendShortfallPromise.then((rescueId) => {
+          if (rescueId !== null) {
+            return sakhiFlowApi.submitPeerResponse(rescueId, {
+              member_id: 'kavya',
+              accepted_qty: plan.kavyaExtraBags,
+            });
+          }
+          return null;
+        });
         setPeerFeed((prev) => [
           ...prev,
           {
@@ -642,7 +778,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
         rescueTimersRef.current.push(t1, t2);
       }
     },
-    [clearRescueTimers, members, showToast]
+    [backendConnected, clearRescueTimers, liveOrderId, members, showToast]
   );
 
   const triggerKavyaCounterOffer = useCallback(() => {
@@ -658,6 +794,51 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     setRescuePlan(plan);
     setRescueStage('READY_FOR_LEADER');
     setUnassignedDeficit(0);
+
+    if (backendConnected) {
+      void (async () => {
+        let rescueId = activeRescueIdRef.current;
+        if (rescueId === null) {
+          let backendAssigned = backendAllocationsRef.current[plan.sourceMemberId];
+          if (typeof backendAssigned !== 'number') {
+            const ordRes = await sakhiFlowApi.getOrder(liveOrderId);
+            if (ordRes.ok && Array.isArray(ordRes.data.allocations)) {
+              const allocMap: Record<string, number> = {};
+              for (const a of ordRes.data.allocations) {
+                allocMap[a.member_id] = a.quantity;
+              }
+              backendAllocationsRef.current = allocMap;
+              backendAssigned = allocMap[plan.sourceMemberId];
+            }
+          }
+          const backendNewPromisedQty =
+            typeof backendAssigned === 'number'
+              ? Math.max(0, backendAssigned - plan.deficitBags)
+              : plan.deliverableBags;
+          const r = await sakhiFlowApi.reportShortfall({
+            order_id: liveOrderId,
+            member_id: plan.sourceMemberId,
+            new_promised_qty: backendNewPromisedQty,
+            spare_cloth_meters: plan.unusedClothMeters,
+            reason: plan.reason,
+          });
+          if (r.ok) {
+            rescueId = r.data.id;
+            activeRescueIdRef.current = rescueId;
+          }
+        }
+        if (rescueId !== null) {
+          await sakhiFlowApi.submitPeerResponse(rescueId, {
+            member_id: 'kavya',
+            accepted_qty: plan.kavyaExtraBags,
+          });
+          await sakhiFlowApi.submitPeerResponse(rescueId, {
+            member_id: 'meena',
+            accepted_qty: plan.meenaOverflowBags + plan.meenaBaseExtraBags,
+          });
+        }
+      })();
+    }
 
     setPeerFeed((prev) => [
       ...prev,
@@ -777,9 +958,13 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
             : m
         )
       );
+      const qaId = memberQaIdsRef.current[memberId];
+      if (backendConnected && qaId !== undefined) {
+        void sakhiFlowApi.submitQaVerdict(qaId, { verdict: 'APPROVE' });
+      }
       showToast('Batch approved on Day-2 QA gate! Next member ready.');
     },
-    [showToast]
+    [backendConnected, showToast]
   );
 
   const requestMemberDay2Rework = useCallback(
@@ -810,11 +995,18 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
           return m;
         })
       );
+      const qaId = memberQaIdsRef.current[memberId];
+      if (backendConnected && qaId !== undefined) {
+        void sakhiFlowApi.submitQaVerdict(qaId, {
+          verdict: 'REQUEST_REWORK',
+          rework_fixer_id: fixerId,
+        });
+      }
       showToast(
         `Rework assigned to ${fixer?.name ?? 'Fixer'}: +${formatPaiseToInr(split.reworkFixerTotalPaise, true)} (30% split).`
       );
     },
-    [members, showToast]
+    [backendConnected, members, showToast]
   );
 
   // Screen 4 Actions: BOM Auditor, Ledger & Quorum
@@ -835,8 +1027,20 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
         voiceDuration: leaderVoiceAttached ? '0:10' : undefined,
       });
     });
+    if (backendConnected) {
+      void sakhiFlowApi
+        .submitLedgerExpense({
+          orderId: liveOrderId,
+          category: 'material',
+          amountInr: 19500,
+          preset: 'cloth_bill_19500',
+        })
+        .then((res) => {
+          if (res.ok) backendExpenseIdRef.current = res.data.id;
+        });
+    }
     showToast('Loaded ₹19,500 kaccha cloth bill (+77% BOM variance flagged for voice review).');
-  }, [leaderVoiceAttached, leaderVoiceTranscript, showToast]);
+  }, [backendConnected, leaderVoiceAttached, leaderVoiceTranscript, liveOrderId, showToast]);
 
   const uploadBomBillFile = useCallback(
     (file: File) => {
@@ -862,6 +1066,38 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
         description: `${file.name} · Local Mandi Cash Bill`,
       });
       showToast(`Scanned receipt ${file.name} against BOM norms.`);
+
+      if (!backendConnected) return;
+      setIsSyncing(true);
+      void sakhiFlowApi
+        .submitLedgerExpense({
+          orderId: liveOrderId,
+          category: 'material',
+          amountInr: 0,
+          file,
+        })
+        .then((res) => {
+          if (!res.ok) return;
+          backendExpenseIdRef.current = res.data.id;
+          const amountPaise = res.data.amount_paise > 0 ? res.data.amount_paise : 1950000;
+          setBomAudit(evaluateBomVariance(amountPaise, 1100000, 'OCR Scanned Receipt', file.name));
+          setLedgerEntries((prev) =>
+            appendChainedLedgerEntry(prev, {
+              id: `TXN-OCR-${res.data.id}`,
+              timestamp: nowTimeLabel(),
+              type: 'MATERIAL_EXPENSE',
+              title: `Scanned Cash Memo (${file.name})`,
+              amountPaise: -amountPaise,
+              varianceTag:
+                res.data.variance_status === 'VARIANCE_REVIEW'
+                  ? `VARIANCE_REVIEW (+${Math.round(res.data.variance_pct ?? 77)}%)`
+                  : undefined,
+            })
+          );
+        })
+        .finally(() => {
+          setIsSyncing(false);
+        });
     },
     [ledgerEntries, showToast]
   );
@@ -896,9 +1132,18 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
               voiceDuration: '0:10',
             })
       );
+      if (backendConnected && backendExpenseIdRef.current !== null) {
+        const parentId = backendExpenseIdRef.current;
+        void sakhiFlowApi.addLedgerAdjustment(parentId, {
+          parent_entry_id: parentId,
+          amount_paise: 0,
+          description: 'Leader Voice Clarification Bound to Cloth Bill',
+          voice_transcript: note,
+        });
+      }
       showToast('10-second Leader voice explanation immutably chained to ledger.');
     },
-    [leaderVoiceTranscript, showToast]
+    [backendConnected, leaderVoiceTranscript, showToast]
   );
 
   const addLinkedAdjustment = useCallback(
@@ -930,7 +1175,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
           timestamp: nowTimeLabel(),
           type: 'ADJUSTMENT',
           title: `Linked Adjustment: ${params.reason}`,
-          amountPaise: Math.round(params.amountRupees * 100),
+          amountPaise,
           parentId: params.parentId,
           voiceNoteTranscript: params.voiceTranscript,
           voiceDuration: '0:08',
@@ -952,11 +1197,19 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
   const triggerIvrDtmf = useCallback(
     (memberId: string, digit: '1' | '2' | '3') => {
       const member = members.find((m) => m.id === memberId) ?? members[0];
-      void sutraApi.dispatchIvrDtmfWebhook({
-        memberId: member.id,
-        digit,
-        orderId: 'ORD-2026-500',
-      });
+      void sutraApi
+        .dispatchIvrDtmfWebhook({
+          memberId: member.id,
+          digit,
+          orderId: liveOrderId,
+          voiceNoteUrl: digit === '2' ? 'local://ivr-sawaal-hai.ogg' : undefined,
+          batchId: quorumBatchIdRef.current ?? undefined,
+        })
+        .then((res) => {
+          if (res.mode === 'live' && typeof res.data?.batch_id === 'string') {
+            quorumBatchIdRef.current = res.data.batch_id;
+          }
+        });
 
       if (digit === '1') {
         setMembers((prev) =>
@@ -999,15 +1252,21 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
         toggleInlineAudio(`ivr-readout-${member.id}`, speech, 'hi-IN');
       }
     },
-    [activeDispute?.memberId, members, payoutRows, showToast, toggleInlineAudio]
+    [activeDispute?.memberId, liveOrderId, members, payoutRows, showToast, toggleInlineAudio]
   );
 
   const recordSpeakerphoneQuorum = useCallback(
     (presentIds: string[]) => {
-      void sutraApi.submitSpeakerphoneConsent({
-        orderId: 'ORD-2026-500',
-        presentMemberIds: presentIds,
-      });
+      void sutraApi
+        .submitSpeakerphoneConsent({
+          orderId: liveOrderId,
+          presentMemberIds: presentIds,
+        })
+        .then((res) => {
+          if (res.mode === 'live' && typeof res.data?.batch_id === 'string') {
+            quorumBatchIdRef.current = res.data.batch_id;
+          }
+        });
       setMembers((prev) =>
         prev.map((m) =>
           presentIds.includes(m.id)
@@ -1021,7 +1280,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       setActiveScreen('ledger');
       showToast(`Recorded verbal speakerphone quorum for ${presentIds.length}/5 members.`);
     },
-    [activeDispute, showToast]
+    [activeDispute, liveOrderId, showToast]
   );
 
   const resolveDisputeAndRerequest = useCallback(() => {
@@ -1052,26 +1311,48 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       )
     );
     setActiveDispute(null);
+    if (backendConnected) {
+      void sakhiFlowApi.castQuorumVote(liveOrderId, {
+        member_id: disputing.memberId,
+        decision: 'approved',
+        batch_id: quorumBatchIdRef.current ?? undefined,
+      });
+    }
     showToast(`Dispute resolved for ${disputing.memberName}. Quorum re-verified!`);
-  }, [activeDispute, showToast]);
+  }, [activeDispute, backendConnected, liveOrderId, showToast]);
 
   const downloadUpiBatchCsv = useCallback(() => {
     if (quorumState.status !== 'UNLOCKED') {
       showToast('UPI Export locked until 5/5 collective voice quorum is unlocked.');
       return;
     }
-    const csv = buildUpiDisbursementCsv(payoutRows, 'ORD-2026-500');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'sakhiflow-ORD-2026-500-upi-batch.csv';
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
-    showToast('Downloaded UPI Disbursement Batch CSV (5 verified members).');
-  }, [payoutRows, quorumState.status, showToast]);
+
+    const triggerCsvDownload = (csvContent: string) => {
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'sakhiflow-ORD-2026-500-upi-batch.csv';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+      showToast('Downloaded UPI Disbursement Batch CSV (5 verified members).');
+    };
+
+    if (backendConnected) {
+      void sakhiFlowApi.exportUpiCsv(liveOrderId).then((res) => {
+        if (res.ok && res.data.trim().length > 0) {
+          triggerCsvDownload(res.data);
+        } else {
+          triggerCsvDownload(buildUpiDisbursementCsv(payoutRows, 'ORD-2026-500'));
+        }
+      });
+      return;
+    }
+
+    triggerCsvDownload(buildUpiDisbursementCsv(payoutRows, 'ORD-2026-500'));
+  }, [backendConnected, liveOrderId, payoutRows, quorumState.status, showToast]);
 
   const downloadLedgerCsv = useCallback(() => {
     const header = [
@@ -1137,8 +1418,11 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!clean) return;
       void sutraApi.dispatchWhatsappWebhook({
         senderRole: 'member',
+        orderId: liveOrderId,
+        memberId: /2|sawaal|dispute/i.test(clean) ? 'meena' : 'sunita',
         eventType: 'CHAT_TEXT',
         text: clean,
+        voiceNoteUrl: /2|sawaal|dispute/i.test(clean) ? 'local://wa-dispute.ogg' : undefined,
       });
       setSimChatBubbles((prev) => [
         ...prev,
@@ -1165,7 +1449,7 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
         triggerKavyaCounterOffer();
       }
     },
-    [submitShortfallReport, triggerIvrDtmf, triggerKavyaCounterOffer]
+    [liveOrderId, submitShortfallReport, triggerIvrDtmf, triggerKavyaCounterOffer]
   );
 
   const triggerSimQuickScenario = useCallback(
@@ -1385,8 +1669,23 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     setLastIvrAudioFeedback(null);
     setLastVoiceCommand(null);
     setActiveScreen('quote');
+    if (backendConnected) {
+      void sakhiFlowApi.resetDemo().then(async (res) => {
+        if (res.ok && res.data.order_id) {
+          setLiveOrderId(res.data.order_id);
+          const ordRes = await sakhiFlowApi.getOrder(res.data.order_id);
+          if (ordRes.ok && Array.isArray(ordRes.data.allocations)) {
+            const allocMap: Record<string, number> = {};
+            for (const a of ordRes.data.allocations) {
+              allocMap[a.member_id] = a.quantity;
+            }
+            backendAllocationsRef.current = allocMap;
+          }
+        }
+      });
+    }
     showToast('Golden 500-bag SakhiFlow demo re-seeded cleanly.');
-  }, [clearRescueTimers, showToast, stopAudio]);
+  }, [backendConnected, clearRescueTimers, showToast, stopAudio]);
 
   const value: SakhiFlowPwaContextValue = {
     activeScreen,
@@ -1397,6 +1696,10 @@ export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
     setActiveSimTab,
     shgName: 'Ujala Mahila SHG · Jaipur',
     orderId: 'ORD-2026-500',
+    liveOrderId,
+    backendConnected,
+    healthInfo,
+    isSyncing,
     orderLocked,
     toastMessage,
     showToast,

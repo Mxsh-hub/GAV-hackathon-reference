@@ -435,13 +435,17 @@ export const sutraApi = {
     senderPhone: string;
     text: string;
     messageType: string;
-  }): Promise<{ mode: 'live' | 'open-local' }> {
-    const live = await postIfConfigured(
+    orderId?: string;
+  }): Promise<MemberInboundResponse> {
+    const res = await requestJson<{ ackText?: string; eventId?: string }>(
       API_ENV_BASE_URLS.backend,
       '/api/v1/whatsapp/member/inbound',
-      payload
+      { method: 'POST', body: payload }
     );
-    return { mode: live ? 'live' : 'open-local' };
+    if (res.ok) {
+      return { mode: 'live', ackText: res.data.ackText, eventId: res.data.eventId };
+    }
+    return { mode: 'open-local' };
   },
 
   async sendLeaderDealerChat(payload: {
@@ -511,7 +515,7 @@ export const sutraApi = {
   }> {
     return postRequired(
       '/api/v1/whatsapp/leader/decision',
-      payload
+      { method: 'POST', body: payload }
     );
   },
 
@@ -544,9 +548,28 @@ export const sutraApi = {
     const live = await postIfConfigured(
       API_ENV_BASE_URLS.backend,
       '/api/v1/ondc/catalog/generate',
-      payload
+      { method: 'POST', body: payload }
     );
-    return { mode: live ? 'live' : 'open-local' };
+    if (res.ok && res.data.catalog) {
+      return { mode: 'live', catalog: res.data.catalog };
+    }
+    const floor = computeFairPriceFloor(GOLDEN_SAMPLE_BAG_COST).trueFloorInr;
+    return {
+      mode: 'open-local',
+      catalog: buildBecknCatalogJson({
+        itemId: payload.itemId,
+        name: 'Handwoven SHG Cotton-Jute Tote Bag',
+        shortDesc:
+          'Handwoven natural cotton-jute tote with indigo border. Isolated Golden Sample (Engine 3), calibrated via ₹10 note.',
+        dimensionsCm: '36 × 28 × 12 cm',
+        priceInr: payload.priceInr ?? payload.fairPriceFloorInr,
+        floorInr: floor,
+        availableQty: payload.availableQty ?? 72,
+        shgName: payload.shgName ?? 'Pochampally Handloom SHG',
+        cityCode: payload.cityCode ?? 'std:040',
+        isPaused: payload.isPaused ?? false,
+      }),
+    };
   },
 
   async createOndcOrderIntake(payload: {
@@ -593,18 +616,18 @@ export const sutraApi = {
       '/webhooks/ivr-dtmf',
       body
     );
-    return { mode: live ? 'live' : 'open-local' };
+    return res.ok ? { mode: 'live', data: res.data } : { mode: 'open-local' };
   },
 
   async submitSpeakerphoneConsent(payload: {
     orderId: string;
     presentMemberIds: string[];
-  }): Promise<{ mode: 'live' | 'open-local' }> {
-    const live = await postIfConfigured(
+  }): Promise<{ mode: 'live' | 'open-local'; data?: Record<string, unknown> }> {
+    const res = await requestJson<Record<string, unknown>>(
       API_ENV_BASE_URLS.backend,
       '/api/speakerphone/consent',
-      payload
+      { method: 'POST', body: payload }
     );
-    return { mode: live ? 'live' : 'open-local' };
+    return res.ok ? { mode: 'live', data: res.data } : { mode: 'open-local' };
   },
 };

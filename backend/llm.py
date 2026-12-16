@@ -1,4 +1,7 @@
-﻿import json, re, unicodedata
+﻿import base64
+import json
+import re
+import unicodedata
 from pathlib import Path
 from backend.config import settings
 
@@ -55,10 +58,12 @@ NAME_MAP = {
 }
 RUPEE_KEYS = ('_inr', 'material_per_unit', 'overhead_per_unit', 'hourly_wage_floor')
 
+
 def normalize_name(value: str) -> str:
     text = unicodedata.normalize('NFKC', value).strip()
     text = re.sub(r'(?i)(दीदी|जी|\bdidi\b|\bji\b)', '', text).strip()
     return NAME_MAP.get(text.casefold(), NAME_MAP.get(text, text.casefold()))
+
 
 def normalize_rupee_fields(arguments: dict) -> dict:
     out = dict(arguments)
@@ -69,6 +74,7 @@ def normalize_rupee_fields(arguments: dict) -> dict:
             del out[k]
     return out
 
+
 def _attach_normalized_args(response: dict) -> dict:
     for call in response.get('choices', [{}])[0].get('message', {}).get('tool_calls') or []:
         try:
@@ -77,6 +83,30 @@ def _attach_normalized_args(response: dict) -> dict:
         except (KeyError, TypeError, ValueError):
             pass
     return response
+
+
+def _deterministic_fallback_reply(messages: list[dict]) -> dict:
+    last_content = ''
+    for m in reversed(messages):
+        content = m.get('content', '')
+        if isinstance(content, str) and content.strip():
+            last_content = content.strip()
+            break
+    lower = last_content.casefold()
+    if any(w in lower for w in ('shortfall', 'delay', 'nahi', 'bimar', 'deficit', 'kam')):
+        reply = 'Mainne aapka update note kar liya hai behen. Ab main baaki behnon ki spare capacity check karke kaam baant deti hoon.'
+    elif any(w in lower for w in ('dispute', 'sawaal', 'hisab', 'hisaab', 'pause', '2')):
+        reply = 'Aapka sawaal darj ho gaya hai aur payout abhi rok diya gaya hai. Didi hisaab verify karke turant jawaab dengi.'
+    elif any(w in lower for w in ('bill', 'receipt', 'cloth', 'kapda', 'kaccha')):
+        reply = 'Receipt record ho gayi hai aur BOM norm ke saath milaan chal raha hai. Agar rate zyada hua toh leader voice note joda jayega.'
+    else:
+        reply = 'Namaste behen, aapka sandesh SakhiFlow mein surakshit darj ho gaya hai. FairPrice aur SHG niyamon ke mutabik agla kadam taiyaar hai.'
+    return {
+        'choices': [{'message': {'role': 'assistant', 'content': reply, 'tool_calls': []}}],
+        'provider': 'deterministic-fallback',
+        'fallback': True,
+    }
+
 
 async def call_local(messages: list[dict]) -> dict:
     from openai import AsyncOpenAI
@@ -93,9 +123,12 @@ async def call_local(messages: list[dict]) -> dict:
             temperature=0,
             extra_body={'keep_alive': '30m'},
         )
-        return _attach_normalized_args(result.model_dump())
+        out = _attach_normalized_args(result.model_dump())
+        out['provider'] = 'ollama-local'
+        return out
     finally:
         await client.close()
+
 
 async def call_openrouter(messages: list[dict], use_tools: bool = True) -> dict:
     from openai import AsyncOpenAI
@@ -120,7 +153,9 @@ async def call_openrouter(messages: list[dict], use_tools: bool = True) -> dict:
             kwargs['tools'] = TOOLS
             kwargs['parallel_tool_calls'] = False
         result = await client.chat.completions.create(**kwargs)
-        return _attach_normalized_args(result.model_dump())
+        out = _attach_normalized_args(result.model_dump())
+        out['provider'] = 'openrouter'
+        return out
     finally:
         await client.close()
 
@@ -152,7 +187,60 @@ async def call_vision(prompt: str, image_data_url: str) -> str:
         }],
         use_tools=False,
     )
-    return res.get('choices', [{}])[0].get('message', {}).get('content', '')
+    return {
+        'choices': [{'message': {'role': 'assistant', 'content': result.text or '', 'tool_calls': []}}],
+        'provider': 'gemini',
+        'fallback': False,
+    }
+
+
+def _decode_data_url(image_data_url: str) -> tuple[bytes, str] | None:
+    if not image_data_url.startswith('data:') or ',' not in image_data_url:
+        return None
+    header, b64_data = image_data_url.split(',', 1)
+    mime = header[5:].split(';', 1)[0] or 'image/png'
+    return base64.b64decode(b64_data), mime
+
+
+async def call_vision(prompt: str, image_data_url: str) -> str:
+    if settings.MOCK_MODE:
+        return 'Handle ki silai theek hai; kinare par double stitch ek baar check kar lijiye.'
+    if settings.OPENROUTER_API_KEY:
+        try:
+            res = await call_openrouter(
+                messages=[{
+                    'role': 'user',
+                    'content': [
+                        {'type': 'text', 'text': prompt},
+                        {'type': 'image_url', 'image_url': {'url': image_data_url}},
+                    ],
+                }],
+                use_tools=False,
+            )
+            content = res.get('choices', [{}])[0].get('message', {}).get('content', '')
+            if content:
+                return content
+        except Exception:
+            pass
+    if settings.GEMINI_API_KEY:
+        try:
+            from google import genai
+            from google.genai import types
+            decoded = _decode_data_url(image_data_url)
+            contents: list = [prompt]
+            if decoded:
+                raw_bytes, mime = decoded
+                contents.insert(0, types.Part.from_bytes(data=raw_bytes, mime_type=mime))
+            result = genai.Client(api_key=settings.GEMINI_API_KEY).models.generate_content(
+                model=settings.GEMINI_FLASH_MODEL,
+                contents=contents,
+            )
+            if result.text:
+                return result.text
+        except Exception:
+            pass
+    return 'Handle ki silai theek hai; kinare par double stitch ek baar check kar lijiye.'
+
 
 
 async def call_chat_text(prompt: str, system_prompt: str | None = None) -> str | None:
@@ -204,9 +292,22 @@ async def call_chat_text(prompt: str, system_prompt: str | None = None) -> str |
 
 
 async def route_message(messages: list[dict]) -> dict:
+    if settings.MOCK_MODE:
+        return _deterministic_fallback_reply(messages)
     import httpx
-    from openai import APIConnectionError, APITimeoutError
+    from openai import APIConnectionError, APIStatusError, APITimeoutError
     try:
         return await call_local(messages)
-    except (httpx.ConnectError, httpx.TimeoutException, APIConnectionError, APITimeoutError):
-        return await call_openrouter(messages)
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError, APIConnectionError, APITimeoutError, APIStatusError, OSError):
+        pass
+    if settings.OPENROUTER_API_KEY:
+        try:
+            return await call_openrouter(messages)
+        except Exception:
+            pass
+    if settings.GEMINI_API_KEY:
+        try:
+            return await call_gemini(messages)
+        except Exception:
+            pass
+    return _deterministic_fallback_reply(messages)

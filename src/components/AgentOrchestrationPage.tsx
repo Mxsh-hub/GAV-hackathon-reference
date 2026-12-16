@@ -66,6 +66,9 @@ export const AgentOrchestrationPage: React.FC = () => {
     proposal,
     sendDealerMessage,
     dispatchTermsToLeader,
+    liveVisionOutput,
+    backendMode,
+    isNegotiating,
     setPage,
   } = useSutra();
   const [uploadedImage, setUploadedImage] = useState<File | null>(null);
@@ -246,6 +249,8 @@ export const AgentOrchestrationPage: React.FC = () => {
     setNormalization(null);
     void normalizeImage(file, visionMode);
   };
+
+  const visionData = liveVisionOutput ?? activeCraft.vision;
 
   const stages: { id: AgentStage; num: string; title: string; summary: string }[] = [
     {
@@ -561,7 +566,7 @@ export const AgentOrchestrationPage: React.FC = () => {
                   Dialect to GI Registry Terms
                 </h3>
                 <div className="mt-3 divide-y divide-[#E2DFD7]">
-                  {activeCraft.vision.provenanceTerms.map((term) => (
+                  {visionData.provenanceTerms.map((term) => (
                     <div key={term.dialectTerm} className="py-2.5 space-y-0.5">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-semibold text-[#17191C]">
@@ -1109,6 +1114,13 @@ export const AgentOrchestrationPage: React.FC = () => {
             <code className="font-mono-tabular font-medium text-[#17191C]">
               {AGENT_ENDPOINT_MAP[activeAgentStage]}
             </code>
+          </span>
+          <span className="font-mono-tabular text-[11px] text-[#5C6066]">
+            {isNegotiating
+              ? 'Evaluating AI guardrail…'
+              : backendMode === 'live'
+              ? 'Live FastAPI + AI'
+              : 'Offline Local Logic'}
           </span>
         </div>
       </section>

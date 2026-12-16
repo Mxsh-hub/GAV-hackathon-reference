@@ -45,6 +45,8 @@ export const SakhiFlowPwaWorkspace: React.FC = () => {
     setIsSimulatorOpen,
     shgName,
     orderId,
+    backendConnected,
+    isSyncing,
     orderLocked,
     toastMessage,
     resetDemoData,
@@ -137,7 +139,20 @@ export const SakhiFlowPwaWorkspace: React.FC = () => {
                       : 'QUOTE REVIEW'}
                   </strong>
                 </span>
-                <span>Hindi + English</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      isSyncing
+                        ? 'bg-[#FDE68A] animate-pulse'
+                        : backendConnected
+                        ? 'bg-[#4ADE80]'
+                        : 'bg-white/50'
+                    }`}
+                  />
+                  <span>
+                    {isSyncing ? 'Syncing…' : backendConnected ? 'Live API' : 'Offline Mode'}
+                  </span>
+                </span>
               </div>
             </header>
 
