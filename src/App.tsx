@@ -1,11 +1,14 @@
 import React, { useEffect } from 'react';
 import { SutraProvider, useSutra } from './context/SutraContext';
+import { SakhiFlowPwaProvider } from './context/SakhiFlowPwaContext';
 import { TopBar } from './components/TopBar';
 import { LandingPage } from './components/LandingPage';
+import { SakhiFlowPwaWorkspace } from './components/pwa/SakhiFlowPwaWorkspace';
 import { WhatsAppSandboxesPage } from './components/WhatsAppSandboxesPage';
 import { AgentOrchestrationPage } from './components/AgentOrchestrationPage';
 import { StorefrontPage } from './components/StorefrontPage';
 import { VarianceModal } from './components/VarianceModal';
+import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 
 const WorkspaceShell: React.FC = () => {
   const { page } = useSutra();
@@ -19,11 +22,13 @@ const WorkspaceShell: React.FC = () => {
       <TopBar />
 
       {page === 'home' && <LandingPage />}
+      {page === 'pwa' && <SakhiFlowPwaWorkspace />}
       {page === 'sandboxes' && <WhatsAppSandboxesPage />}
       {page === 'orchestration' && <AgentOrchestrationPage />}
       {page === 'storefront' && <StorefrontPage />}
 
       <VarianceModal />
+      <OfflineIndicator />
     </div>
   );
 };
@@ -31,7 +36,9 @@ const WorkspaceShell: React.FC = () => {
 export default function App() {
   return (
     <SutraProvider>
-      <WorkspaceShell />
+      <SakhiFlowPwaProvider>
+        <WorkspaceShell />
+      </SakhiFlowPwaProvider>
     </SutraProvider>
   );
 }

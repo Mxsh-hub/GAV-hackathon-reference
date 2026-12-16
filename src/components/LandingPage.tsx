@@ -236,19 +236,27 @@ export const LandingPage: React.FC = () => {
                 type="button"
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
-                onClick={() => setPage('sandboxes')}
+                onClick={() => setPage('pwa')}
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#1E3A5F] hover:bg-[#152B47] text-white text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors"
               >
-                <span>Launch WhatsApp Sandboxes</span>
+                <span>Open Leader PWA</span>
                 <ArrowRight className="w-4 h-4" />
               </motion.button>
 
               <button
                 type="button"
-                onClick={() => setPage('orchestration')}
+                onClick={() => setPage('sandboxes')}
                 className="inline-flex items-center gap-1.5 px-5 py-3.5 rounded-xl bg-[#FFFFFF] hover:bg-[#EFECE6] border border-[#E2DFD7] text-[#17191C] text-sm font-medium whitespace-nowrap cursor-pointer transition-colors"
               >
-                <span>Explore 4 AI Engines</span>
+                <span>WhatsApp Sandboxes</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPage('orchestration')}
+                className="inline-flex items-center gap-1.5 px-4 py-3.5 rounded-xl bg-[#FFFFFF] hover:bg-[#EFECE6] border border-[#E2DFD7] text-[#17191C] text-sm font-medium whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <span>4 AI Engines</span>
               </button>
 
               <button
@@ -256,7 +264,7 @@ export const LandingPage: React.FC = () => {
                 onClick={() => setPage('storefront')}
                 className="inline-flex items-center gap-1 px-3 py-2 text-sm font-medium text-[#1E3A5F] hover:underline whitespace-nowrap cursor-pointer"
               >
-                <span>ONDC Seller Bridge</span>
+                <span>ONDC Bridge</span>
                 <ArrowUpRight className="w-4 h-4" />
               </button>
             </motion.div>
@@ -664,12 +672,19 @@ export const LandingPage: React.FC = () => {
                 type="button"
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
-                onClick={() => setPage('sandboxes')}
+                onClick={() => setPage('pwa')}
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#FFFFFF] hover:bg-[#EFECE6] text-[#111827] text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors"
               >
-                <span>Launch WhatsApp Sandboxes</span>
+                <span>Open SakhiFlow Leader PWA</span>
                 <ArrowRight className="w-4 h-4" />
               </motion.button>
+              <button
+                type="button"
+                onClick={() => setPage('sandboxes')}
+                className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-sm font-medium whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <span>WhatsApp Sandboxes</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setPage('orchestration')}
@@ -697,6 +712,13 @@ export const LandingPage: React.FC = () => {
               <span>Voice-First Agentic AI Coordinator for Women’s SHGs</span>
             </div>
             <div className="flex items-center gap-5">
+              <button
+                type="button"
+                onClick={() => setPage('pwa')}
+                className="hover:text-white cursor-pointer transition-colors"
+              >
+                Leader PWA
+              </button>
               <button
                 type="button"
                 onClick={() => setPage('sandboxes')}

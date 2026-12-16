@@ -77,6 +77,45 @@ export const OPEN_ENDPOINTS: OpenEndpointSpec[] = [
       scaleReference: 'INR_10_NOTE',
     },
   },
+  {
+    id: 'sakhiflow-wa-webhook',
+    team: 'Backend',
+    method: 'POST',
+    path: '/webhooks/whatsapp',
+    envVar: 'VITE_WHATSAPP_WEBHOOK_URL',
+    purpose: 'Receive inbound WhatsApp voice/chat events (buyer inquiries, member shortfalls, peer counter-offers, Sawaal Hai disputes).',
+    samplePayload: {
+      senderRole: 'member',
+      memberId: 'sunita',
+      eventType: 'SHORTFALL_VOICE',
+      text: 'Delivered 15/40 bags, 10m unused cloth left.',
+    },
+  },
+  {
+    id: 'sakhiflow-ivr-dtmf',
+    team: 'Backend',
+    method: 'POST',
+    path: '/webhooks/ivr-dtmf',
+    envVar: 'VITE_BACKEND_API_URL',
+    purpose: 'Handle ₹1,200 feature-phone DTMF keypad inputs (1=Approve, 2=Raise Dispute, 3=Play Earnings Readout).',
+    samplePayload: {
+      memberId: 'meena',
+      digit: '1',
+      orderId: 'ORD-2026-500',
+    },
+  },
+  {
+    id: 'sakhiflow-speakerphone-consent',
+    team: 'Backend',
+    method: 'POST',
+    path: '/api/speakerphone/consent',
+    envVar: 'VITE_BACKEND_API_URL',
+    purpose: 'Record weekly SHG meeting verbal group quorum roll-call consent for shared-device members.',
+    samplePayload: {
+      orderId: 'ORD-2026-500',
+      presentMemberIds: ['sunita', 'kavya', 'meena', 'priya', 'asha'],
+    },
+  },
 
   // Database Team Endpoints
   {

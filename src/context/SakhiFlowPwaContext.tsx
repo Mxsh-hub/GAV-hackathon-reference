@@ -1,0 +1,1151 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import day2SampleBagImg from '../assets/images/day2_sample_tote_bag_1797418802750.jpg';
+import kacchaClothBillImg from '../assets/images/kaccha_cloth_bill_1797418792442.jpg';
+import { ONDC_BAG_IMAGE } from '../data/crafts';
+import { sutraApi } from '../services/sutraApi';
+import { playArtisanSpeech, SpeechPlaybackHandle } from '../utils/audioPlayer';
+import {
+  appendChainedLedgerEntry,
+  BomAuditResult,
+  buildGoldenRescuePlan,
+  buildLokOsVoucher,
+  buildUpiDisbursementCsv,
+  computeFairPriceBreakdownPaise,
+  computeMemberPayoutTable,
+  computeReworkSplitPaise,
+  createInitialShgMembers,
+  deriveQuorumStatus,
+  evaluateBomVariance,
+  FairPriceBreakdown,
+  formatPaiseToInr,
+  GOLDEN_LOWBALL_INQUIRY_TEXT,
+  LedgerEntry,
+  LokOsVoucher,
+  MemberPayoutRow,
+  ParsedInquiry,
+  parseInquiryText,
+  QuorumLockStatus,
+  RescuePlanProposal,
+  RescueStage,
+  ShgMemberState,
+  verifyLedgerChain,
+} from '../utils/sakhiflowLogic';
+
+export type PwaScreenId = 'quote' | 'production' | 'qa' | 'ledger';
+export type SimulatorTabId = 'whatsapp' | 'ivr' | 'speakerphone';
+
+export interface SimChatBubble {
+  id: string;
+  sender: string;
+  role: 'buyer' | 'member' | 'ai' | 'leader';
+  timestamp: string;
+  text: string;
+  audioText?: string;
+  audioTranscript?: string;
+  audioDuration?: string;
+}
+
+export interface PeerFeedEvent {
+  id: string;
+  timestamp: string;
+  speaker: string;
+  text: string;
+  transcriptHi: string;
+  duration: string;
+  tone: 'neutral' | 'warn' | 'ok';
+}
+
+export interface ActiveDisputeState {
+  memberId: string;
+  memberName: string;
+  contestedAmountInr: string;
+  hindiAudioText: string;
+  duration: string;
+}
+
+interface SakhiFlowPwaContextValue {
+  // Shell & Global
+  activeScreen: PwaScreenId;
+  setActiveScreen: (screen: PwaScreenId) => void;
+  isSimulatorOpen: boolean;
+  setIsSimulatorOpen: (open: boolean) => void;
+  activeSimTab: SimulatorTabId;
+  setActiveSimTab: (tab: SimulatorTabId) => void;
+  shgName: string;
+  orderId: string;
+  orderLocked: boolean;
+  toastMessage: string | null;
+  showToast: (msg: string) => void;
+  resetDemoData: () => void;
+
+  // Global Voice Mic + Inline Audio Player
+  isListeningMic: boolean;
+  lastVoiceCommand: string | null;
+  triggerPushToTalkCommand: (spokenText?: string) => void;
+  playingAudioId: string | null;
+  toggleInlineAudio: (id: string, spokenText: string, lang?: string) => void;
+
+  // Tab Pending Badges
+  badges: Record<PwaScreenId, number>;
+
+  // Screen 1: Quote Guard
+  inquiryText: string;
+  setInquiryText: (text: string) => void;
+  parsedInquiry: ParsedInquiry;
+  fairPriceBreakdown: FairPriceBreakdown;
+  selectedOfferId: 'A' | 'B' | 'C';
+  setSelectedOfferId: (id: 'A' | 'B' | 'C') => void;
+  bilingualQuotePreview: string;
+  loadLowballPreset: () => void;
+  copyQuoteToClipboard: () => void;
+  sendWhatsAppQuote: () => void;
+  confirmOrderAndAllocate: () => void;
+
+  // Screen 2: Production & Rescue
+  members: ShgMemberState[];
+  daysRemaining: number;
+  totalBagsAssigned: number;
+  totalBagsApproved: number;
+  rescueStage: RescueStage;
+  unassignedDeficit: number;
+  rescuePlan: RescuePlanProposal | null;
+  peerFeed: PeerFeedEvent[];
+  shortfallModalMemberId: string | null;
+  setShortfallModalMemberId: (id: string | null) => void;
+  submitShortfallReport: (params: {
+    memberId: string;
+    deliverableBags: number;
+    unusedClothMeters: number;
+    reason: string;
+  }) => void;
+  triggerKavyaCounterOffer: () => void;
+  approveRescuePlan: () => void;
+
+  // Screen 3: Day-2 QA Gate
+  goldenSampleImageUrl: string;
+  day2SampleImageUrl: string;
+  selectedQaMemberId: string;
+  setSelectedQaMemberId: (id: string) => void;
+  reworkFixerId: string;
+  setReworkFixerId: (id: string) => void;
+  reworkSplit: ReturnType<typeof computeReworkSplitPaise>;
+  loadDay2SamplePreset: () => void;
+  uploadDay2SampleFile: (file: File) => void;
+  approveMemberDay2Batch: (memberId: string) => void;
+  requestMemberDay2Rework: (memberId: string, fixerId: string) => void;
+
+  // Screen 4: BOM Auditor, Ledger & Quorum
+  bomBillImageUrl: string | null;
+  bomAudit: BomAuditResult | null;
+  leaderVoiceAttached: boolean;
+  leaderVoiceTranscript: string;
+  setLeaderVoiceTranscript: (txt: string) => void;
+  ledgerEntries: LedgerEntry[];
+  isLedgerChainValid: boolean;
+  payoutRows: MemberPayoutRow[];
+  quorumState: {
+    status: QuorumLockStatus;
+    approvedCount: number;
+    disputeCount: number;
+    totalCount: number;
+  };
+  activeDispute: ActiveDisputeState | null;
+  lokOsModalOpen: boolean;
+  setLokOsModalOpen: (open: boolean) => void;
+  lokOsVoucher: LokOsVoucher;
+  loadClothBillPreset: () => void;
+  uploadBomBillFile: (file: File) => void;
+  attachLeaderVarianceVoice: (customTranscript?: string) => void;
+  addLinkedAdjustment: (params: {
+    parentId: string;
+    amountRupees: number;
+    reason: string;
+    voiceTranscript: string;
+  }) => void;
+  resolveDisputeAndRerequest: () => void;
+  downloadUpiBatchCsv: () => void;
+
+  // Right Simulator Drawer State & Actions
+  simChatBubbles: SimChatBubble[];
+  sendSimWhatsappMessage: (text: string) => void;
+  triggerSimQuickScenario: (
+    scenario: 'buyer_lowball' | 'sunita_shortfall' | 'kavya_counter' | 'member_dispute'
+  ) => void;
+  triggerIvrDtmf: (memberId: string, digit: '1' | '2' | '3') => void;
+  lastIvrAudioFeedback: string | null;
+  recordSpeakerphoneQuorum: (presentIds: string[]) => void;
+}
+
+const SakhiFlowPwaContext = createContext<SakhiFlowPwaContextValue | undefined>(undefined);
+
+function buildInitialLedger(): LedgerEntry[] {
+  let chain: LedgerEntry[] = [];
+  chain = appendChainedLedgerEntry(chain, {
+    id: 'TXN-001',
+    timestamp: 'Day 1 · 10:15 AM',
+    type: 'INFLOW',
+    title: 'Buyer 50% Escrow Advance (₹39,500 Order)',
+    amountPaise: 1975000,
+    voiceNoteTranscript: 'Order ORD-2026-500 locked via FairPrice Guard @ ₹79/bag.',
+    voiceDuration: '0:07',
+  });
+  chain = appendChainedLedgerEntry(chain, {
+    id: 'TXN-002',
+    timestamp: 'Day 1 · 02:30 PM',
+    type: 'ADVANCE',
+    title: 'Raw Material & Household Stitch Advances (5 Members)',
+    amountPaise: -225000,
+    voiceNoteTranscript: 'Issued ₹250–₹600 working advance per member before Day-1 cut.',
+    voiceDuration: '0:08',
+  });
+  return chain;
+}
+
+function buildInitialSimBubbles(): SimChatBubble[] {
+  return [
+    {
+      id: 'sim-1',
+      sender: 'Buyer · Aarav Retail',
+      role: 'buyer',
+      timestamp: '09:30 AM',
+      text: 'Namaste Didi, 500 cotton tote bags chahiye 10 din mein. Total budget ₹27,000 hai.',
+    },
+    {
+      id: 'sim-2',
+      sender: 'SakhiFlow FairPrice AI',
+      role: 'ai',
+      timestamp: '09:31 AM',
+      text: 'Alert: ₹27,000 offer is ₹12,500 below MGNREGA + 8% cloth waste floor (₹39,500). Counter-offers A/B/C ready in Leader PWA.',
+      audioText:
+        'Savadhan Didi. Buyer ka 27,000 rupaye ka offer true floor se 12,500 rupaye kam hai. Counter offer bhejne ke liye Quote Guard dekhein.',
+      audioTranscript: 'सावधान दीदी: ₹27,000 का ऑफर ₹12,500 कम है। सही रेट ₹79 प्रति बैग है।',
+      audioDuration: '0:09',
+    },
+  ];
+}
+
+function nowTimeLabel(): string {
+  return new Date().toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export const SakhiFlowPwaProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
+  const [activeScreen, setActiveScreen] = useState<PwaScreenId>('quote');
+  const [isSimulatorOpen, setIsSimulatorOpen] = useState<boolean>(true);
+  const [activeSimTab, setActiveSimTab] = useState<SimulatorTabId>('whatsapp');
+  const [orderLocked, setOrderLocked] = useState<boolean>(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const [isListeningMic, setIsListeningMic] = useState<boolean>(false);
+  const [lastVoiceCommand, setLastVoiceCommand] = useState<string | null>(null);
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const audioHandleRef = useRef<SpeechPlaybackHandle | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  const rescueTimersRef = useRef<ReturnType<typeof globalThis.setTimeout>[]>([]);
+
+  // Screen 1 State
+  const [inquiryText, setInquiryText] = useState<string>(GOLDEN_LOWBALL_INQUIRY_TEXT);
+  const [selectedOfferId, setSelectedOfferId] = useState<'A' | 'B' | 'C'>('A');
+
+  // Screen 2 State
+  const [members, setMembers] = useState<ShgMemberState[]>(createInitialShgMembers);
+  const [daysRemaining] = useState<number>(6);
+  const [rescueStage, setRescueStage] = useState<RescueStage>('IDLE');
+  const [unassignedDeficit, setUnassignedDeficit] = useState<number>(0);
+  const [rescuePlan, setRescuePlan] = useState<RescuePlanProposal | null>(null);
+  const [peerFeed, setPeerFeed] = useState<PeerFeedEvent[]>([]);
+  const [shortfallModalMemberId, setShortfallModalMemberId] = useState<string | null>(null);
+
+  // Screen 3 State
+  const [day2SampleImageUrl, setDay2SampleImageUrl] = useState<string>(day2SampleBagImg);
+  const [selectedQaMemberId, setSelectedQaMemberId] = useState<string>('kavya');
+  const [reworkFixerId, setReworkFixerId] = useState<string>('meena');
+
+  // Screen 4 State
+  const [bomBillImageUrl, setBomBillImageUrl] = useState<string | null>(null);
+  const [bomAudit, setBomAudit] = useState<BomAuditResult | null>(null);
+  const [leaderVoiceAttached, setLeaderVoiceAttached] = useState<boolean>(false);
+  const [leaderVoiceTranscript, setLeaderVoiceTranscript] = useState<string>(
+    '240 GSM organic cotton wholesale price surged today in Johari Bazaar; balance unbleached cloth covers extra handle piping.'
+  );
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>(buildInitialLedger);
+  const [activeDispute, setActiveDispute] = useState<ActiveDisputeState | null>(null);
+  const [lokOsModalOpen, setLokOsModalOpen] = useState<boolean>(false);
+
+  // Simulator Drawer State
+  const [simChatBubbles, setSimChatBubbles] = useState<SimChatBubble[]>(buildInitialSimBubbles);
+  const [lastIvrAudioFeedback, setLastIvrAudioFeedback] = useState<string | null>(null);
+
+  const clearRescueTimers = useCallback(() => {
+    for (const id of rescueTimersRef.current) {
+      globalThis.clearTimeout(id);
+    }
+    rescueTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearRescueTimers();
+      if (toastTimerRef.current) globalThis.clearTimeout(toastTimerRef.current);
+      if (audioHandleRef.current) audioHandleRef.current.stop();
+    };
+  }, [clearRescueTimers]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) globalThis.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = globalThis.setTimeout(() => {
+      setToastMessage(null);
+    }, 3400);
+  }, []);
+
+  const stopAudio = useCallback(() => {
+    if (audioHandleRef.current) {
+      audioHandleRef.current.stop();
+      audioHandleRef.current = null;
+    }
+    setPlayingAudioId(null);
+  }, []);
+
+  const toggleInlineAudio = useCallback(
+    (id: string, spokenText: string, lang = 'hi-IN') => {
+      if (playingAudioId === id) {
+        stopAudio();
+        return;
+      }
+      stopAudio();
+      setPlayingAudioId(id);
+      audioHandleRef.current = playArtisanSpeech(spokenText, lang, () => {
+        setPlayingAudioId(null);
+        audioHandleRef.current = null;
+      });
+    },
+    [playingAudioId, stopAudio]
+  );
+
+  // Derived Screen 1
+  const parsedInquiry = useMemo(() => parseInquiryText(inquiryText), [inquiryText]);
+  const fairPriceBreakdown = useMemo(
+    () => computeFairPriceBreakdownPaise(parsedInquiry),
+    [parsedInquiry]
+  );
+
+  const bilingualQuotePreview = useMemo(() => {
+    const chosen =
+      fairPriceBreakdown.counterOffers.find((c) => c.id === selectedOfferId) ??
+      fairPriceBreakdown.counterOffers[0];
+    return `Namaste! Ujala Mahila SHG fair quote (${chosen.label}): ${chosen.quantity} bags @ ${formatPaiseToInr(chosen.unitPricePaise)}/pc = ${formatPaiseToInr(chosen.totalPricePaise)}. ${chosen.specNote}. Protects full artisan wages & 6% SHG coordination.`;
+  }, [fairPriceBreakdown, selectedOfferId]);
+
+  // Derived Screen 2
+  const totalBagsAssigned = useMemo(
+    () => members.reduce((s, m) => s + m.assignedBags, 0),
+    [members]
+  );
+  const totalBagsApproved = useMemo(
+    () => members.reduce((s, m) => s + m.approvedBags, 0),
+    [members]
+  );
+
+  // Derived Screen 3
+  const reworkSplit = useMemo(() => computeReworkSplitPaise(3400, 2), []);
+
+  // Derived Screen 4
+  const isLedgerChainValid = useMemo(() => verifyLedgerChain(ledgerEntries), [ledgerEntries]);
+  const payoutRows = useMemo(() => computeMemberPayoutTable(members), [members]);
+  const quorumState = useMemo(() => deriveQuorumStatus(members), [members]);
+
+  const lokOsVoucher = useMemo(
+    () =>
+      buildLokOsVoucher({
+        orderId: 'ORD-2026-500',
+        shgName: 'Ujala Mahila SHG · Jaipur',
+        rows: payoutRows,
+        ledgerEntries,
+        approvedCount: quorumState.approvedCount,
+        totalCount: quorumState.totalCount,
+      }),
+    [payoutRows, ledgerEntries, quorumState.approvedCount, quorumState.totalCount]
+  );
+
+  // Badge counters for 4-Tab Bottom Navigation Bar
+  const badges = useMemo<Record<PwaScreenId, number>>(() => {
+    const quotePending = !orderLocked && fairPriceBreakdown.deficitTotalPaise < 0 ? 1 : 0;
+    const prodPending =
+      rescueStage === 'READY_FOR_LEADER' || rescueStage === 'ACTIVE' || rescueStage === 'AWAITING_PEER_CONSENT'
+        ? 1
+        : 0;
+    const qaPending = members.filter((m) => m.qaStatus === 'PENDING_DAY2').length;
+    const ledgerPending =
+      quorumState.status === 'PAUSED_DISPUTE'
+        ? 1
+        : quorumState.totalCount - quorumState.approvedCount;
+    return {
+      quote: quotePending,
+      production: prodPending,
+      qa: qaPending,
+      ledger: ledgerPending,
+    };
+  }, [orderLocked, fairPriceBreakdown.deficitTotalPaise, rescueStage, members, quorumState]);
+
+  // Screen 1 Actions
+  const loadLowballPreset = useCallback(() => {
+    setInquiryText(GOLDEN_LOWBALL_INQUIRY_TEXT);
+    setSelectedOfferId('A');
+    setOrderLocked(false);
+    showToast('Loaded golden 500-bag lowball inquiry (₹27,000 / ₹54/pc).');
+  }, [showToast]);
+
+  const copyQuoteToClipboard = useCallback(() => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(bilingualQuotePreview).catch(() => undefined);
+    }
+    showToast('Bilingual counter-offer copied for buyer.');
+  }, [bilingualQuotePreview, showToast]);
+
+  const sendWhatsAppQuote = useCallback(() => {
+    void sutraApi.dispatchWhatsappWebhook({
+      senderRole: 'leader',
+      eventType: 'COUNTER_QUOTE_SENT',
+      text: bilingualQuotePreview,
+    });
+    setSimChatBubbles((prev) => [
+      ...prev,
+      {
+        id: `sim-q-${Date.now()}`,
+        sender: 'Ujala SHG Leader (WhatsApp)',
+        role: 'leader',
+        timestamp: nowTimeLabel(),
+        text: bilingualQuotePreview,
+        audioText:
+          'Namaste, 500 cotton bags ka sahi FairPrice quote 79 rupaye per piece hai. Ismein karigar ki poori mazdoori surakshit hai.',
+        audioTranscript: 'नमस्ते, सही फेयर-प्राइस रेट ₹79 प्रति बैग है (कुल ₹39,500)।',
+        audioDuration: '0:08',
+      },
+    ]);
+    showToast('Counter-offer sent to Buyer WhatsApp thread.');
+  }, [bilingualQuotePreview, showToast]);
+
+  const confirmOrderAndAllocate = useCallback(() => {
+    setOrderLocked(true);
+    setActiveScreen('production');
+    showToast('Order ORD-2026-500 locked at protected floor & allocated across 5 members.');
+  }, [showToast]);
+
+  // Screen 2 Actions: Shortfall & Stateful Rescue
+  const submitShortfallReport = useCallback(
+    (params: {
+      memberId: string;
+      deliverableBags: number;
+      unusedClothMeters: number;
+      reason: string;
+    }) => {
+      clearRescueTimers();
+      const plan = buildGoldenRescuePlan(
+        members,
+        params.deliverableBags,
+        params.unusedClothMeters,
+        params.reason
+      );
+
+      setRescuePlan(plan);
+      setRescueStage('ACTIVE');
+      setUnassignedDeficit(plan.deficitBags);
+      setShortfallModalMemberId(null);
+
+      void sutraApi.dispatchWhatsappWebhook({
+        senderRole: 'member',
+        memberId: params.memberId,
+        eventType: 'SHORTFALL_REPORTED',
+        text: `${plan.sourceMemberName}: Deliverable ${params.deliverableBags}/${plan.originalAssignedBags}, deficit -${plan.deficitBags}, unused cloth ${params.unusedClothMeters}m`,
+      });
+
+      const ts = nowTimeLabel();
+      setPeerFeed([
+        {
+          id: `pf-1-${Date.now()}`,
+          timestamp: ts,
+          speaker: `${plan.sourceMemberName} · Voice Note`,
+          text: `Deliverable ${params.deliverableBags}/${plan.originalAssignedBags} bags (-${plan.deficitBags} deficit). ${params.unusedClothMeters}m unused cloth ready for pickup.`,
+          transcriptHi: `दीदी, मैं केवल ${params.deliverableBags} बैग ही सिल पाऊँगी। ${params.unusedClothMeters} मीटर कपड़ा घर पर बचा है।`,
+          duration: '0:09',
+          tone: 'warn',
+        },
+        {
+          id: `pf-2-${Date.now() + 1}`,
+          timestamp: ts,
+          speaker: 'SakhiFlow Rescue Agent',
+          text: `Pinged spare-capacity peers by Hindi voice: requested +15 bags from Kavya and +10 bags from Meena.`,
+          transcriptHi: 'कव्या और मीना बहन से खाली क्षमता के लिए वॉइस संदेश भेजा गया।',
+          duration: '0:07',
+          tone: 'neutral',
+        },
+      ]);
+
+      setSimChatBubbles((prev) => [
+        ...prev,
+        {
+          id: `sim-sf-${Date.now()}`,
+          sender: `${plan.sourceMemberName} (SHG Member)`,
+          role: 'member',
+          timestamp: ts,
+          text: `Reported shortfall: ${params.deliverableBags}/${plan.originalAssignedBags} bags (-${plan.deficitBags}). ${params.unusedClothMeters}m cloth unused.`,
+          audioText: `Didi, meri beti ki tabiyat kharab hai. Main sirf 15 bag bana paungi. 10 meter kapda bacha hai.`,
+          audioTranscript: 'दीदी, मैं केवल 15 बैग बना पाऊँगी। 10 मीटर कपड़ा बचा है।',
+          audioDuration: '0:09',
+        },
+      ]);
+
+      showToast(`Rescue initiated for ${plan.sourceMemberName}: -${plan.deficitBags} bag deficit.`);
+
+      // Step 2: Kavya partial counter-offer (+8 instead of +15) -> deficit 25 -> 17
+      const t1 = globalThis.setTimeout(() => {
+        setRescueStage('AWAITING_PEER_CONSENT');
+        setUnassignedDeficit(Math.max(0, plan.deficitBags - plan.kavyaExtraBags)); // 17
+        setPeerFeed((prev) => [
+          ...prev,
+          {
+            id: `pf-3-${Date.now()}`,
+            timestamp: nowTimeLabel(),
+            speaker: 'Kavya · Partial Counter-Offer',
+            text: `Kavya countered: "+${plan.kavyaExtraBags} bags hi le sakti hoon" (instead of +15 requested). Deficit reduced 25 → 17 bags.`,
+            transcriptHi: `दीदी, 15 नहीं मैं +${plan.kavyaExtraBags} बैग संभाल लूँगी।`,
+            duration: '0:06',
+            tone: 'neutral',
+          },
+        ]);
+      }, 650);
+
+      // Step 3: Auto-reroute remaining +7 overflow (+10 standby) to Meena -> deficit 17 -> 0 -> READY_FOR_LEADER
+      const t2 = globalThis.setTimeout(() => {
+        setRescueStage('READY_FOR_LEADER');
+        setUnassignedDeficit(0);
+        setPeerFeed((prev) => [
+          ...prev,
+          {
+            id: `pf-4-${Date.now()}`,
+            timestamp: nowTimeLabel(),
+            speaker: 'Meena · Auto-Rerouted Consent',
+            text: `Agent auto-rerouted remaining +${plan.meenaOverflowBags} overflow + ${plan.meenaBaseExtraBags} standby (+${plan.meenaOverflowBags + plan.meenaBaseExtraBags} total) to Meena. Unassigned deficit is now 0 bags.`,
+            transcriptHi: `हाँ दीदी, बचे हुए बैग मुझे और 6.8 मीटर कपड़ा दे दीजिए, समय पर पूरा कर दूँगी।`,
+            duration: '0:08',
+            tone: 'ok',
+          },
+        ]);
+      }, 1450);
+
+      rescueTimersRef.current.push(t1, t2);
+    },
+    [clearRescueTimers, members, showToast]
+  );
+
+  const triggerKavyaCounterOffer = useCallback(() => {
+    clearRescueTimers();
+    const plan =
+      rescuePlan ??
+      buildGoldenRescuePlan(
+        members,
+        15,
+        10,
+        'Family emergency — unable to finish remaining 25 bags'
+      );
+    setRescuePlan(plan);
+    setRescueStage('READY_FOR_LEADER');
+    setUnassignedDeficit(0);
+
+    setPeerFeed((prev) => [
+      ...prev,
+      {
+        id: `pf-kav-${Date.now()}`,
+        timestamp: nowTimeLabel(),
+        speaker: 'Kavya (+8 Counter) → Meena (+7 Overflow)',
+        text: `Kavya accepted +${plan.kavyaExtraBags} bags (instead of +15). Remaining +${plan.meenaOverflowBags} overflow + ${plan.meenaBaseExtraBags} bags rerouted to Meena. Deficit: 25 → 17 → 0.`,
+        transcriptHi: 'कव्या ने +8 और मीना ने +17 बैग स्वीकार कर लिए हैं। लीडर अप्रूवल तैयार है।',
+        duration: '0:08',
+        tone: 'ok',
+      },
+    ]);
+    showToast('Peer counter-offer resolved: Unassigned deficit 25 → 17 → 0. Ready for 1-Tap approval.');
+  }, [clearRescueTimers, members, rescuePlan, showToast]);
+
+  const approveRescuePlan = useCallback(() => {
+    if (!rescuePlan) return;
+    setMembers((prev) =>
+      prev.map((m) => {
+        if (m.id === 'sunita') {
+          return {
+            ...m,
+            assignedBags: rescuePlan.deliverableBags,
+            clothIssuedMeters: Number(
+              (m.clothIssuedMeters - rescuePlan.unusedClothMeters).toFixed(1)
+            ),
+            spareDailyCapacity: 0,
+          };
+        }
+        if (m.id === 'kavya') {
+          return {
+            ...m,
+            assignedBags: m.assignedBags + rescuePlan.kavyaExtraBags,
+            clothIssuedMeters: Number(
+              (m.clothIssuedMeters + rescuePlan.handoffToKavyaMeters).toFixed(1)
+            ),
+            spareDailyCapacity: Math.max(0, m.spareDailyCapacity - 4),
+          };
+        }
+        if (m.id === 'meena') {
+          const extra = rescuePlan.meenaOverflowBags + rescuePlan.meenaBaseExtraBags;
+          return {
+            ...m,
+            assignedBags: m.assignedBags + extra,
+            clothIssuedMeters: Number(
+              (m.clothIssuedMeters + rescuePlan.handoffToMeenaMeters).toFixed(1)
+            ),
+            spareDailyCapacity: Math.max(0, m.spareDailyCapacity - 6),
+          };
+        }
+        return m;
+      })
+    );
+    setRescueStage('APPLIED');
+    setSimChatBubbles((prev) => [
+      ...prev,
+      {
+        id: `sim-res-ok-${Date.now()}`,
+        sender: 'SakhiFlow Rescue Agent',
+        role: 'ai',
+        timestamp: nowTimeLabel(),
+        text: `1-Tap Rescue Applied! Sunita: 40→15 bags, Kavya: +8 (3.2m cloth), Meena: +17 (6.8m cloth). Order remains ON TRACK.`,
+      },
+    ]);
+    showToast('Rescue Plan applied across Sunita, Kavya & Meena!');
+  }, [rescuePlan, showToast]);
+
+  // Screen 3 Actions: Day-2 QA
+  const loadDay2SamplePreset = useCallback(() => {
+    setDay2SampleImageUrl(day2SampleBagImg);
+    setSelectedQaMemberId('kavya');
+    showToast('Loaded Kavya Day-2 tote photo (78% DINOv2 match — handle stitch offset detected).');
+  }, [showToast]);
+
+  const uploadDay2SampleFile = useCallback(
+    (file: File) => {
+      const url = URL.createObjectURL(file);
+      setDay2SampleImageUrl(url);
+      showToast(`Loaded Day-2 inspection photo: ${file.name}`);
+    },
+    [showToast]
+  );
+
+  const approveMemberDay2Batch = useCallback(
+    (memberId: string) => {
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.id === memberId
+            ? {
+                ...m,
+                qaStatus: 'APPROVED',
+                qaSimilarityScore: Math.max(92, m.qaSimilarityScore),
+                approvedBags: Math.min(m.assignedBags, m.approvedBags + 2),
+                qaDefectNote: 'Quality Didi approved Day-2 Golden Sample gate',
+              }
+            : m
+        )
+      );
+      showToast('Batch approved on Day-2 QA gate! Next member ready.');
+    },
+    [showToast]
+  );
+
+  const requestMemberDay2Rework = useCallback(
+    (memberId: string, fixerId: string) => {
+      const fixer = members.find((m) => m.id === fixerId);
+      const split = computeReworkSplitPaise(3400, 2);
+      setMembers((prev) =>
+        prev.map((m) => {
+          if (m.id === memberId) {
+            return {
+              ...m,
+              qaStatus: 'REWORK_ASSIGNED',
+              qaDefectNote: `70/30 Rework assigned to ${fixer?.name ?? 'Fixer'} (${formatPaiseToInr(split.originalMakerUnitPaise, true)} maker / ${formatPaiseToInr(split.reworkFixerUnitPaise, true)} fixer)`,
+            };
+          }
+          if (m.id === fixerId) {
+            return {
+              ...m,
+              reworkEarningsPaise: m.reworkEarningsPaise + split.reworkFixerTotalPaise,
+            };
+          }
+          return m;
+        })
+      );
+      showToast(
+        `Rework assigned to ${fixer?.name ?? 'Fixer'}: +${formatPaiseToInr(split.reworkFixerTotalPaise, true)} (30% split).`
+      );
+    },
+    [members, showToast]
+  );
+
+  // Screen 4 Actions: BOM Auditor, Ledger & Quorum
+  const loadClothBillPreset = useCallback(() => {
+    setBomBillImageUrl(kacchaClothBillImg);
+    const audit = evaluateBomVariance(1950000, 1100000);
+    setBomAudit(audit);
+    setLedgerEntries((prev) => {
+      if (prev.some((e) => e.id === 'TXN-003')) return prev;
+      return appendChainedLedgerEntry(prev, {
+        id: 'TXN-003',
+        timestamp: 'Day 3 · 04:10 PM',
+        type: 'MATERIAL_EXPENSE',
+        title: 'Rajesh Fabrics Kaccha Cash Memo (Cloth + Piping)',
+        amountPaise: -1950000,
+        varianceTag: 'VARIANCE_REVIEW (+77% Spike)',
+        voiceNoteTranscript: leaderVoiceAttached ? leaderVoiceTranscript : undefined,
+        voiceDuration: leaderVoiceAttached ? '0:10' : undefined,
+      });
+    });
+    showToast('Loaded ₹19,500 kaccha cloth bill (+77% BOM variance flagged for voice review).');
+  }, [leaderVoiceAttached, leaderVoiceTranscript, showToast]);
+
+  const uploadBomBillFile = useCallback(
+    (file: File) => {
+      const url = URL.createObjectURL(file);
+      setBomBillImageUrl(url);
+      setBomAudit(evaluateBomVariance(1950000, 1100000, 'Local Mandi Cash Bill', file.name));
+      showToast(`Scanned receipt ${file.name} against BOM norms.`);
+    },
+    [showToast]
+  );
+
+  const attachLeaderVarianceVoice = useCallback(
+    (customTranscript?: string) => {
+      const note = (customTranscript ?? leaderVoiceTranscript).trim();
+      if (!note) return;
+      setLeaderVoiceTranscript(note);
+      setLeaderVoiceAttached(true);
+      setLedgerEntries((prev) =>
+        appendChainedLedgerEntry(prev, {
+          id: `TXN-VOICE-${prev.length + 1}`,
+          timestamp: nowTimeLabel(),
+          type: 'ADJUSTMENT',
+          title: 'Leader Voice Clarification Bound to Cloth Bill',
+          amountPaise: 0,
+          parentId: prev.some((e) => e.id === 'TXN-003') ? 'TXN-003' : prev[prev.length - 1]?.id,
+          voiceNoteTranscript: note,
+          voiceDuration: '0:10',
+        })
+      );
+      showToast('10-second Leader voice explanation immutably chained to ledger.');
+    },
+    [leaderVoiceTranscript, showToast]
+  );
+
+  const addLinkedAdjustment = useCallback(
+    (params: {
+      parentId: string;
+      amountRupees: number;
+      reason: string;
+      voiceTranscript: string;
+    }) => {
+      setLedgerEntries((prev) =>
+        appendChainedLedgerEntry(prev, {
+          id: `TXN-ADJ-${prev.length + 1}`,
+          timestamp: nowTimeLabel(),
+          type: 'ADJUSTMENT',
+          title: `Linked Adjustment: ${params.reason}`,
+          amountPaise: Math.round(params.amountRupees * 100),
+          parentId: params.parentId,
+          voiceNoteTranscript: params.voiceTranscript,
+          voiceDuration: '0:08',
+        })
+      );
+      showToast(`Appended hash-chained adjustment linked to ${params.parentId}.`);
+    },
+    [showToast]
+  );
+
+  // Simulator Actions (Omnichannel)
+  const triggerIvrDtmf = useCallback(
+    (memberId: string, digit: '1' | '2' | '3') => {
+      const member = members.find((m) => m.id === memberId) ?? members[0];
+      void sutraApi.dispatchIvrDtmfWebhook({
+        memberId: member.id,
+        digit,
+        orderId: 'ORD-2026-500',
+      });
+
+      if (digit === '1') {
+        setMembers((prev) =>
+          prev.map((m) =>
+            m.id === member.id ? { ...m, voteStatus: 'APPROVED', voteMethod: 'IVR_1' } : m
+          )
+        );
+        if (activeDispute?.memberId === member.id) {
+          setActiveDispute(null);
+        }
+        const msg = `${member.name} pressed 1 on Keypad IVR — Payout Approved ✓`;
+        setLastIvrAudioFeedback(msg);
+        showToast(msg);
+      } else if (digit === '2') {
+        const hindiDispute =
+          'Didi, mere advance hisaab mein ₹250 kata hai jabki maine ₹150 hi liya tha. Kripya ledger check karein.';
+        setMembers((prev) =>
+          prev.map((m) =>
+            m.id === member.id ? { ...m, voteStatus: 'DISPUTE', voteMethod: 'IVR_1' } : m
+          )
+        );
+        setActiveDispute({
+          memberId: member.id,
+          memberName: member.name,
+          contestedAmountInr: '₹100 Advance Mismatch',
+          hindiAudioText: hindiDispute,
+          duration: '0:11',
+        });
+        setLastIvrAudioFeedback(
+          `${member.name} pressed 2 (Sawaal Hai ⚠️) — Quorum Paused for Dispute Review`
+        );
+        setActiveScreen('ledger');
+        showToast(`${member.name} raised a Sawaal Hai voice dispute! Payout paused.`);
+      } else {
+        const row = payoutRows.find((r) => r.memberId === member.id) ?? payoutRows[0];
+        const speech = `${member.name} behen, aapke ${row.approvedBags} approved bags ki kamai ${formatPaiseToInr(row.approvedEarningsPaise)}, advance katouti ${formatPaiseToInr(row.advancesPaise)}, aur kul net payout ${formatPaiseToInr(row.netPayablePaise)} hai.`;
+        setLastIvrAudioFeedback(
+          `Playing Audio Readout for ${member.name}: Net ${formatPaiseToInr(row.netPayablePaise)}`
+        );
+        toggleInlineAudio(`ivr-readout-${member.id}`, speech, 'hi-IN');
+      }
+    },
+    [activeDispute?.memberId, members, payoutRows, showToast, toggleInlineAudio]
+  );
+
+  const recordSpeakerphoneQuorum = useCallback(
+    (presentIds: string[]) => {
+      void sutraApi.submitSpeakerphoneConsent({
+        orderId: 'ORD-2026-500',
+        presentMemberIds: presentIds,
+      });
+      setMembers((prev) =>
+        prev.map((m) =>
+          presentIds.includes(m.id)
+            ? { ...m, voteStatus: 'APPROVED', voteMethod: 'SPEAKERPHONE' }
+            : m
+        )
+      );
+      if (activeDispute && presentIds.includes(activeDispute.memberId)) {
+        setActiveDispute(null);
+      }
+      setActiveScreen('ledger');
+      showToast(`Recorded verbal speakerphone quorum for ${presentIds.length}/5 members.`);
+    },
+    [activeDispute, showToast]
+  );
+
+  const resolveDisputeAndRerequest = useCallback(() => {
+    if (!activeDispute) return;
+    const disputing = activeDispute;
+    setLedgerEntries((prev) =>
+      appendChainedLedgerEntry(prev, {
+        id: `TXN-RES-${prev.length + 1}`,
+        timestamp: nowTimeLabel(),
+        type: 'ADJUSTMENT',
+        title: `Dispute Resolved for ${disputing.memberName} (+₹100 Advance Credit)`,
+        amountPaise: 10000,
+        parentId: 'TXN-002',
+        voiceNoteTranscript: `Verified register entry with ${disputing.memberName}; credited ₹100 advance difference.`,
+        voiceDuration: '0:07',
+      })
+    );
+    setMembers((prev) =>
+      prev.map((m) =>
+        m.id === disputing.memberId
+          ? {
+              ...m,
+              advancesPaise: Math.max(0, m.advancesPaise - 10000),
+              voteStatus: 'APPROVED',
+              voteMethod: 'WHATSAPP',
+            }
+          : m
+      )
+    );
+    setActiveDispute(null);
+    showToast(`Dispute resolved for ${disputing.memberName}. Quorum re-verified!`);
+  }, [activeDispute, showToast]);
+
+  const downloadUpiBatchCsv = useCallback(() => {
+    if (quorumState.status !== 'UNLOCKED') {
+      showToast('UPI Export locked until 5/5 collective voice quorum is unlocked.');
+      return;
+    }
+    const csv = buildUpiDisbursementCsv(payoutRows, 'ORD-2026-500');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'sakhiflow-ORD-2026-500-upi-batch.csv';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    showToast('Downloaded UPI Disbursement Batch CSV (5 verified members).');
+  }, [payoutRows, quorumState.status, showToast]);
+
+  const sendSimWhatsappMessage = useCallback(
+    (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      void sutraApi.dispatchWhatsappWebhook({
+        senderRole: 'member',
+        eventType: 'CHAT_TEXT',
+        text: clean,
+      });
+      setSimChatBubbles((prev) => [
+        ...prev,
+        {
+          id: `sim-u-${Date.now()}`,
+          sender: 'Simulated WhatsApp Sender',
+          role: 'member',
+          timestamp: nowTimeLabel(),
+          text: clean,
+        },
+      ]);
+      if (/2|sawaal|dispute/i.test(clean)) {
+        triggerIvrDtmf('meena', '2');
+      } else if (/shortfall|15\/40|-25/i.test(clean)) {
+        setActiveScreen('production');
+        submitShortfallReport({
+          memberId: 'sunita',
+          deliverableBags: 15,
+          unusedClothMeters: 10,
+          reason: clean,
+        });
+      } else if (/\+8|counter/i.test(clean)) {
+        setActiveScreen('production');
+        triggerKavyaCounterOffer();
+      }
+    },
+    [submitShortfallReport, triggerIvrDtmf, triggerKavyaCounterOffer]
+  );
+
+  const triggerSimQuickScenario = useCallback(
+    (scenario: 'buyer_lowball' | 'sunita_shortfall' | 'kavya_counter' | 'member_dispute') => {
+      if (scenario === 'buyer_lowball') {
+        loadLowballPreset();
+        setActiveScreen('quote');
+        setSimChatBubbles((prev) => [
+          ...prev,
+          {
+            id: `sim-q-low-${Date.now()}`,
+            sender: 'Buyer · Aarav Retail',
+            role: 'buyer',
+            timestamp: nowTimeLabel(),
+            text: '500 cotton tote bags in 10 days for ₹27,000 total (₹54/pc).',
+          },
+        ]);
+      } else if (scenario === 'sunita_shortfall') {
+        setOrderLocked(true);
+        setActiveScreen('production');
+        submitShortfallReport({
+          memberId: 'sunita',
+          deliverableBags: 15,
+          unusedClothMeters: 10,
+          reason: 'Family hospital visit — 25 bags short, 10m unused cloth at home',
+        });
+      } else if (scenario === 'kavya_counter') {
+        setOrderLocked(true);
+        setActiveScreen('production');
+        triggerKavyaCounterOffer();
+      } else {
+        setActiveScreen('ledger');
+        triggerIvrDtmf('meena', '2');
+        setSimChatBubbles((prev) => [
+          ...prev,
+          {
+            id: `sim-disp-${Date.now()}`,
+            sender: 'Meena (WhatsApp Voice)',
+            role: 'member',
+            timestamp: nowTimeLabel(),
+            text: '2 - Sawaal Hai! Advance amount mismatch in ledger.',
+            audioText:
+              'Didi, mere advance hisaab mein ₹250 kata hai jabki maine ₹150 hi liya tha.',
+            audioTranscript: '2 - सवाल है: मेरे एडवांस में ₹100 का अंतर आ रहा है।',
+            audioDuration: '0:11',
+          },
+        ]);
+      }
+    },
+    [loadLowballPreset, submitShortfallReport, triggerIvrDtmf, triggerKavyaCounterOffer]
+  );
+
+  const triggerPushToTalkCommand = useCallback(
+    (spokenText?: string) => {
+      if (spokenText) {
+        const lower = spokenText.toLowerCase();
+        setLastVoiceCommand(spokenText);
+        if (lower.includes('quote') || lower.includes('27')) {
+          setActiveScreen('quote');
+          loadLowballPreset();
+        } else if (lower.includes('shortfall') || lower.includes('sunita') || lower.includes('rescue')) {
+          triggerSimQuickScenario('sunita_shortfall');
+        } else if (lower.includes('qa') || lower.includes('sample') || lower.includes('day')) {
+          setActiveScreen('qa');
+          loadDay2SamplePreset();
+        } else if (lower.includes('bill') || lower.includes('quorum') || lower.includes('ledger')) {
+          setActiveScreen('ledger');
+          loadClothBillPreset();
+        } else {
+          showToast(`Voice command processed: "${spokenText}"`);
+        }
+        return;
+      }
+
+      setIsListeningMic(true);
+      const timer = globalThis.setTimeout(() => {
+        setIsListeningMic(false);
+        const cmd = 'Sunita ka shortfall check karo aur rescue plan dikhao';
+        setLastVoiceCommand(cmd);
+        triggerSimQuickScenario('sunita_shortfall');
+      }, 950);
+      rescueTimersRef.current.push(timer);
+    },
+    [
+      loadClothBillPreset,
+      loadDay2SamplePreset,
+      loadLowballPreset,
+      showToast,
+      triggerSimQuickScenario,
+    ]
+  );
+
+  const resetDemoData = useCallback(() => {
+    clearRescueTimers();
+    stopAudio();
+    setInquiryText(GOLDEN_LOWBALL_INQUIRY_TEXT);
+    setSelectedOfferId('A');
+    setOrderLocked(false);
+    setMembers(createInitialShgMembers());
+    setRescueStage('IDLE');
+    setUnassignedDeficit(0);
+    setRescuePlan(null);
+    setPeerFeed([]);
+    setShortfallModalMemberId(null);
+    setDay2SampleImageUrl(day2SampleBagImg);
+    setSelectedQaMemberId('kavya');
+    setReworkFixerId('meena');
+    setBomBillImageUrl(null);
+    setBomAudit(null);
+    setLeaderVoiceAttached(false);
+    setLedgerEntries(buildInitialLedger());
+    setActiveDispute(null);
+    setLokOsModalOpen(false);
+    setSimChatBubbles(buildInitialSimBubbles());
+    setLastIvrAudioFeedback(null);
+    setLastVoiceCommand(null);
+    setActiveScreen('quote');
+    showToast('Golden 500-bag SakhiFlow demo re-seeded cleanly.');
+  }, [clearRescueTimers, showToast, stopAudio]);
+
+  const value: SakhiFlowPwaContextValue = {
+    activeScreen,
+    setActiveScreen,
+    isSimulatorOpen,
+    setIsSimulatorOpen,
+    activeSimTab,
+    setActiveSimTab,
+    shgName: 'Ujala Mahila SHG · Jaipur',
+    orderId: 'ORD-2026-500',
+    orderLocked,
+    toastMessage,
+    showToast,
+    resetDemoData,
+    isListeningMic,
+    lastVoiceCommand,
+    triggerPushToTalkCommand,
+    playingAudioId,
+    toggleInlineAudio,
+    badges,
+    inquiryText,
+    setInquiryText,
+    parsedInquiry,
+    fairPriceBreakdown,
+    selectedOfferId,
+    setSelectedOfferId,
+    bilingualQuotePreview,
+    loadLowballPreset,
+    copyQuoteToClipboard,
+    sendWhatsAppQuote,
+    confirmOrderAndAllocate,
+    members,
+    daysRemaining,
+    totalBagsAssigned,
+    totalBagsApproved,
+    rescueStage,
+    unassignedDeficit,
+    rescuePlan,
+    peerFeed,
+    shortfallModalMemberId,
+    setShortfallModalMemberId,
+    submitShortfallReport,
+    triggerKavyaCounterOffer,
+    approveRescuePlan,
+    goldenSampleImageUrl: ONDC_BAG_IMAGE,
+    day2SampleImageUrl,
+    selectedQaMemberId,
+    setSelectedQaMemberId,
+    reworkFixerId,
+    setReworkFixerId,
+    reworkSplit,
+    loadDay2SamplePreset,
+    uploadDay2SampleFile,
+    approveMemberDay2Batch,
+    requestMemberDay2Rework,
+    bomBillImageUrl,
+    bomAudit,
+    leaderVoiceAttached,
+    leaderVoiceTranscript,
+    setLeaderVoiceTranscript,
+    ledgerEntries,
+    isLedgerChainValid,
+    payoutRows,
+    quorumState,
+    activeDispute,
+    lokOsModalOpen,
+    setLokOsModalOpen,
+    lokOsVoucher,
+    loadClothBillPreset,
+    uploadBomBillFile,
+    attachLeaderVarianceVoice,
+    addLinkedAdjustment,
+    resolveDisputeAndRerequest,
+    downloadUpiBatchCsv,
+    simChatBubbles,
+    sendSimWhatsappMessage,
+    triggerSimQuickScenario,
+    triggerIvrDtmf,
+    lastIvrAudioFeedback,
+    recordSpeakerphoneQuorum,
+  };
+
+  return (
+    <SakhiFlowPwaContext.Provider value={value}>{children}</SakhiFlowPwaContext.Provider>
+  );
+};
+
+export function useSakhiFlowPwa(): SakhiFlowPwaContextValue {
+  const ctx = useContext(SakhiFlowPwaContext);
+  if (!ctx) {
+    throw new Error('useSakhiFlowPwa must be used within SakhiFlowPwaProvider');
+  }
+  return ctx;
+}

@@ -1,6 +1,6 @@
 export type CraftId = 'pochampally-ikat' | 'moradabad-brass' | 'channapatna-toys';
 
-export type PageRoute = 'home' | 'sandboxes' | 'orchestration' | 'storefront';
+export type PageRoute = 'home' | 'pwa' | 'sandboxes' | 'orchestration' | 'storefront';
 
 export type SandboxRole = 'member' | 'leader' | 'dealer';
 

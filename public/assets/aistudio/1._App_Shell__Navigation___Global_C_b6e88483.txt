@@ -1,0 +1,155 @@
+1. App Shell, Navigation & Global Controls
+
+    Mobile-First PWA Frame: Centered mobile container (400px–420px width) on desktop with vite-plugin-pwa manifest/icon support, paired with a collapsible right-hand Demo Simulator drawer.
+
+    Top System & Stage Control Bar:
+
+        1-tap Reset Demo Data Button that wipes and re-seeds the golden 500-bag scenario in one click.
+
+        SHG & Active Order Header displaying the SHG name, member count (5 Members), and active order ID/status.
+
+    4-Tab Bottom Navigation Bar: High-contrast touch targets with bilingual English + Hinglish labels and live pending-action badge counters (Quote Guard, Production & Rescue, Day-2 QA, Ledger & Quorum).
+
+    Global Voice & Bilingual Micro-Widgets:
+
+        Floating/header Push-to-Talk Voice Mic Button for Hindi/Hinglish voice commands.
+
+        Inline Audio Player Pills (play/pause toggle, duration, and Hindi/Hinglish transcript subtitle) on all AI responses and voice notes.
+
+2. Screen 1: Order Intake & "FairPrice" Quote Guard
+
+    Multi-Format Inquiry Input Card:
+
+        Text/voice input box plus 1-tap "Load Lowball Inquiry" preset (500 cotton tote bags, offer ₹27,000, 10-day deadline).
+
+        Extracted Entity Chips displaying parsed Product, Quantity (500), Deadline (10 Days), and Buyer Offer (₹27,000 / ₹54/pc).
+
+    Underpricing Alert & True Floor Breakdown Card:
+
+        High-contrast red warning banner showing exact deficit (-₹12,500 total loss / -₹25/pc below true floor).
+
+        State / MGNREGA Fair Wage Floor Badge (Compliant vs Below Minimum Wage).
+
+        Itemized deterministic cost breakdown (formatted from integer paise to ₹): Base Labor Wage, Raw Material + 8% Wastage Buffer, Household/Utility Overhead, Working Capital Cost, 6% Transparent Leader Coordination Fee, and True Floor Total (₹39,500 / ₹79/pc).
+
+    3 Value-Engineered Counter-Offer Cards:
+
+        Option A (Full Spec at True Floor): 500 bags @ ₹79/pc = ₹39,500.
+
+        Option B (Reduced Quantity Within Budget): ~340 bags @ ₹79/pc = ₹26,860 (preserves full member wage within buyer's ₹27,000 cap).
+
+        Option C (Lighter Material / Simpler Spec): 500 bags in lighter GSM fabric @ ₹54/pc = ₹27,000.
+
+        1-tap Copy Quote and Send WhatsApp Quote buttons with bilingual message preview and toast confirmation.
+
+    Order Lock Trigger: Confirm Order & Auto-Allocate button transitioning to Screen 2.
+
+3. Screen 2: Live Production, Allocation & Stateful Mid-Order Rescue
+
+    Order Progress & Velocity Header:
+
+        Overall piece completion bar (X / 500 bags), days remaining countdown, and Delay Risk Pill (ON TRACK vs BOTTLENECK RISK).
+
+    5-Member Capacity & Task Board (Sunita, Kavya, Meena, Priya, Asha):
+
+        Individual member cards showing assigned pieces, approved pieces, raw material issued (meters of cloth), spare daily capacity badge, and progress bar.
+
+        1-tap Report Shortfall trigger button on each member card.
+
+    Shortfall Reporting Modal:
+
+        Form/voice trigger capturing member name, deliverable pieces (15/40), deficit (-25 bags), unused cloth on hand (10m), and reason.
+
+    Stateful Rescue State Tracker:
+
+        Visual 4-step pipeline pill: ACTIVE → AWAITING_PEER_CONSENT → READY_FOR_LEADER → APPLIED.
+
+        Live Unassigned Deficit Counter Badge (25 → 17 → 0 bags).
+
+        Peer Negotiation Feed: Shows outbound requests to spare-capacity peers, Kavya's partial counter-offer (+8 instead of +15), and automatic re-routing of the remaining +7 bags to Meena.
+
+    1-Tap Consolidated Leader Approval Card (appears when deficit == 0):
+
+        Physical Material Handoff Box (collect 10m unused cloth from Sunita → transfer 3.2m to Kavya & 2.8m to Meena).
+
+        Before-vs-After Payout Preview for Sunita, Kavya, and Meena.
+
+        Single Approve Rescue Plan button committing the update across all member cards.
+
+4. Screen 3: "First-2-Pieces" Day-2 Golden Sample QA Gate
+
+    Pending QA Queue Strip: Horizontal member pills showing who has submitted Day-2 samples awaiting Quality Didi review.
+
+    Sample Upload & Demo Preset Control: Image upload input plus 1-tap "Load Day-2 Sample Photo" button.
+
+    Side-by-Side Visual Comparison Card:
+
+        Left frame: Approved Golden Sample reference image.
+
+        Right frame: Member Day-2 Sample image with scale/white-balance normalization badge.
+
+        Automated Vision Metrics Bar: DINOv2 similarity score badge (e.g., 78% vs 90% pass threshold) and specific defect callout (e.g., handle stitch alignment offset).
+
+    Quality Didi Verdict & 70/30 Rework Split Bar:
+
+        Two large decision buttons: Approve Batch (green) and Request Rework (amber).
+
+        Rework Fixer Dropdown & Live Split Preview: Selects which member fixes the piece and displays the exact 70% Original Maker / 30% Rework Fixer piece-rate split before confirming.
+
+5. Screen 4: Protective BOM Auditor, Immutable Ledger & Voice Quorum Lock
+
+    Kaccha Receipt Scanner & BOM Variance Auditor:
+
+        Bill image upload button plus 1-tap "Load ₹19,500 Cloth Bill" preset.
+
+        Extracted Line-Item Comparison Table: Vendor, item, billed amount (₹19,500) vs expected BOM norm (₹11,000).
+
+        Non-Accusatory VARIANCE_REVIEW (+77% Spike) Banner: Neutral alert prompting justification rather than accusing fraud.
+
+        10-Second Leader Voice Explanation Recorder/Player: Attaches and plays back the Leader's audio explanation permanently bound to that ledger row.
+
+    Append-Only Hash-Chained Ledger Feed:
+
+        Chronological feed of inflows, material expenses, advances, and adjustments—with no edit or delete buttons, only Add Linked Adjustment (requiring a linked parent row + voice explanation).
+
+        Per-row SHA-256 Hash Pill (entry_hash preview + prev_hash chain-integrity checkmark).
+
+    Per-Member Itemized Payout Breakdown Table:
+
+        Shows each of the 5 members' Approved Pieces (₹) + Rework Earnings (₹) − Advances (₹) − Group Reserve (₹) − 6% Leader Fee (₹) = Net Payable (₹).
+
+    Collective Voice Quorum Lock & Dispute Freeze:
+
+        State Machine Banner: LOCKED (3/5 Votes) → PAUSED_DISPUTE (1 Sawaal Raised) → UNLOCKED (5/5 Quorum).
+
+        Per-member vote badges (Approved ✓, Pending ⏳, Sawaal Hai ⚠️).
+
+        Active Dispute Card (when paused): Plays the disputing member's Hindi voice note, highlights the contested amount, and provides a Resolve & Re-request Quorum button.
+
+    Gated Payout Export Buttons (locked/disabled until status == UNLOCKED):
+
+        Download UPI Disbursement Batch CSV button (downloads formatted .csv with member names, UPI IDs, and net rupee amounts).
+
+        Download LokOS Order Profit Voucher button + preview modal displaying NRLM LokOS meeting transaction fields and ledger root hash.
+
+6. Built-In Omnichannel Demo Simulator Drawer (Right Panel)
+
+    Simulator Tab 1 — WhatsApp Voice & Chat Sandbox:
+
+        Interactive chat bubbles + 1-tap quick-fire scenario buttons wired to /webhooks/whatsapp (Buyer ₹27,000 Inquiry, Sunita -25 Shortfall Voice Note, Kavya +8 Counter-Offer, Member "2 - Sawaal Hai" Dispute).
+
+    Simulator Tab 2 — Feature-Phone Keypad IVR (1 / 2 / 3):
+
+        Member selector dropdown (Sunita, Kavya, Meena, Priya, Asha).
+
+        Clickable numeric phone dialpad wired to /webhooks/ivr-dtmf:
+
+            1 — Approve Payout
+
+            2 — Raise Voice Dispute (Sawaal Hai + sample audio)
+
+            3 — Play Itemized Earnings Audio Readout
+
+    Simulator Tab 3 — Weekly SHG Meeting Speakerphone Roll-Call:
+
+        Shared-device attendance checkboxes for all 5 members + 1-tap Record Verbal Group Quorum Consent button wired to /api/speakerphone/consent.

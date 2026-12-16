@@ -198,6 +198,7 @@ function buildInitialThreads(craft: CraftProfile) {
 function getInitialPage(): PageRoute {
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
+    if (params.get('pwa') === '1') return 'pwa';
     if (params.get('autostart') === '1') return 'sandboxes';
   }
   return 'home';

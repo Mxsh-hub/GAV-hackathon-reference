@@ -121,4 +121,40 @@ export const sutraApi = {
     );
     return { mode: live ? 'live' : 'open-local' };
   },
+
+  async dispatchWhatsappWebhook(payload: {
+    senderRole: 'buyer' | 'member' | 'leader';
+    memberId?: string;
+    eventType: string;
+    text: string;
+  }): Promise<{ mode: 'live' | 'open-local' }> {
+    const base = API_ENV_BASE_URLS.whatsappWebhook || API_ENV_BASE_URLS.backend;
+    const live = await postIfConfigured(base, '/webhooks/whatsapp', payload);
+    return { mode: live ? 'live' : 'open-local' };
+  },
+
+  async dispatchIvrDtmfWebhook(payload: {
+    memberId: string;
+    digit: '1' | '2' | '3';
+    orderId: string;
+  }): Promise<{ mode: 'live' | 'open-local' }> {
+    const live = await postIfConfigured(
+      API_ENV_BASE_URLS.backend,
+      '/webhooks/ivr-dtmf',
+      payload
+    );
+    return { mode: live ? 'live' : 'open-local' };
+  },
+
+  async submitSpeakerphoneConsent(payload: {
+    orderId: string;
+    presentMemberIds: string[];
+  }): Promise<{ mode: 'live' | 'open-local' }> {
+    const live = await postIfConfigured(
+      API_ENV_BASE_URLS.backend,
+      '/api/speakerphone/consent',
+      payload
+    );
+    return { mode: live ? 'live' : 'open-local' };
+  },
 };

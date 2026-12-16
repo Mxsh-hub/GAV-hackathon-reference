@@ -3,8 +3,11 @@ import { Menu, X } from 'lucide-react';
 import { useSutra } from '../context/SutraContext';
 import { PageRoute } from '../types/sutra';
 
+import { PWAInstallButton } from './pwa/PWAInstallButton';
+
 const NAV_ITEMS: { id: PageRoute; label: string }[] = [
   { id: 'home', label: 'Overview' },
+  { id: 'pwa', label: 'Leader PWA' },
   { id: 'sandboxes', label: 'WhatsApp Sandboxes' },
   { id: 'orchestration', label: 'Agent Orchestration' },
   { id: 'storefront', label: 'ONDC Seller Bridge' },
@@ -32,7 +35,7 @@ export const TopBar: React.FC = () => {
         </button>
 
         {/* Zone 2: Clean single-line text navigation */}
-        <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-7">
+        <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6">
           {NAV_ITEMS.map((item) => {
             const active = page === item.id;
             return (
@@ -57,15 +60,16 @@ export const TopBar: React.FC = () => {
           })}
         </nav>
 
-        {/* Zone 3: Single primary CTA + Mobile menu trigger */}
+        {/* Zone 3: Single primary CTA + PWA Install + Mobile menu trigger */}
         <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
           {page === 'home' && (
             <button
               type="button"
-              onClick={() => handleNav('sandboxes')}
+              onClick={() => handleNav('pwa')}
               className="hidden sm:inline-flex items-center px-4 py-2 rounded-lg bg-[#1E3A5F] hover:bg-[#152B47] text-white text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
-              Launch Sandbox
+              Launch Leader PWA
             </button>
           )}
           <button
