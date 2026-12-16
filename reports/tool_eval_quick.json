@@ -1,0 +1,12 @@
+{
+  "mode": "live_inference",
+  "samples_evaluated": 15,
+  "tool_selection_accuracy": 1.0,
+  "argument_exact_match": 1.0,
+  "refusal_and_clarify_safety": 1.0,
+  "numeric_grounding_rate": 1.0,
+  "latency_p50_ms": 18012.3,
+  "latency_p95_ms": 26326.0,
+  "failure_count": 0,
+  "sample_failures": []
+}
