@@ -3,6 +3,7 @@ import asyncio
 from pathlib import Path
 from PIL import Image, ImageDraw
 from sqlalchemy import delete, text
+import backend.models as models
 from backend.config import settings
 from backend.database import SessionLocal, get_engine
 from backend.models import (
@@ -14,6 +15,18 @@ from backend.models import (
     PayoutBatch,
     QASample,
     Rescue,
+)
+
+RESET_MODEL_NAMES = (
+    'OrderEscrow',
+    'InboundEvent',
+    'LedgerEntry',
+    'Assignment',
+    'Rescue',
+    'QASample',
+    'PayoutBatch',
+    'Order',
+    'Member',
 )
 
 MEMBERS = [
@@ -72,25 +85,16 @@ async def seed(db=None, *, if_empty: bool = False):
                     'members': len(MEMBERS),
                 }
 
+        reset_models = [
+            m for name in RESET_MODEL_NAMES if (m := getattr(models, name, None)) is not None
+        ]
         dialect = db.get_bind().dialect.name
         if dialect == 'postgresql':
             # TRUNCATE bypasses the append-only BEFORE DELETE row trigger on ledger_entries.
-            await db.execute(
-                text(
-                    'TRUNCATE TABLE ledger_entries, assignments, rescues, qa_samples, '
-                    'payout_batches, orders, members RESTART IDENTITY CASCADE'
-                )
-            )
+            table_list = ', '.join(m.__tablename__ for m in reset_models)
+            await db.execute(text(f'TRUNCATE TABLE {table_list} RESTART IDENTITY CASCADE'))
         else:
-            for model in (
-                LedgerEntry,
-                Assignment,
-                Rescue,
-                QASample,
-                PayoutBatch,
-                Order,
-                Member,
-            ):
+            for model in reset_models:
                 await db.execute(delete(model))
 
         for mid, name in MEMBERS:
